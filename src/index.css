@@ -1,0 +1,149 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-[#060810] text-[#E6EDF3] font-sans antialiased overflow-x-hidden min-h-screen;
+    font-family: 'Plus Jakarta Sans', 'Outfit', sans-serif;
+    letter-spacing: -0.011em;
+    background-image: 
+      radial-gradient(at 10% 10%, rgba(0, 229, 255, 0.09) 0px, transparent 55%),
+      radial-gradient(at 90% 15%, rgba(123, 57, 252, 0.11) 0px, transparent 55%),
+      radial-gradient(at 50% 85%, rgba(16, 185, 129, 0.06) 0px, transparent 65%);
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-header font-bold tracking-tight text-white;
+    font-family: 'Outfit', 'Syne', sans-serif;
+  }
+
+  /* Glowing Scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #060810;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(0, 229, 255, 0.3);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 229, 255, 0.7);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════ */
+/* GLASSMORPHISM & CLAYMORPHISM 3D DESIGN UTILITIES */
+/* ═══════════════════════════════════════════════════════════════ */
+
+/* Claymorphic 3D Card */
+.clay-card {
+  background: rgba(15, 22, 38, 0.75);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(0, 229, 255, 0.2);
+  border-radius: 1.25rem;
+  box-shadow: 
+    8px 12px 24px -4px rgba(0, 0, 0, 0.6),
+    inset 2px 2px 4px 0px rgba(255, 255, 255, 0.08),
+    inset -2px -2px 6px 0px rgba(0, 0, 0, 0.4);
+  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.clay-card:hover {
+  transform: translateY(-4px) scale(1.01);
+  border-color: rgba(0, 229, 255, 0.45);
+  box-shadow: 
+    12px 18px 30px -4px rgba(0, 0, 0, 0.7),
+    0 0 25px rgba(0, 229, 255, 0.25),
+    inset 2px 2px 6px 0px rgba(255, 255, 255, 0.12);
+}
+
+/* Claymorphic Interactive Button — Primary Cyan */
+.clay-btn-primary {
+  background: linear-gradient(135deg, #00E5FF 0%, #00F2FE 100%);
+  color: #060810;
+  font-weight: 700;
+  border-radius: 9999px;
+  box-shadow: 
+    0 6px 20px rgba(0, 229, 255, 0.4),
+    inset 2px 2px 3px rgba(255, 255, 255, 0.4),
+    inset -2px -2px 4px rgba(0, 0, 0, 0.2);
+  transition: all 0.25s ease;
+}
+
+.clay-btn-primary:hover {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: 
+    0 10px 30px rgba(0, 229, 255, 0.6),
+    inset 2px 2px 4px rgba(255, 255, 255, 0.6);
+}
+
+/* Claymorphic Button — Purple Accent */
+.clay-btn-purple {
+  background: linear-gradient(135deg, #7B39FC 0%, #6366F1 100%);
+  color: #FFFFFF;
+  font-weight: 700;
+  border-radius: 9999px;
+  box-shadow: 
+    0 6px 20px rgba(123, 57, 252, 0.4),
+    inset 2px 2px 3px rgba(255, 255, 255, 0.3),
+    inset -2px -2px 4px rgba(0, 0, 0, 0.3);
+  transition: all 0.25s ease;
+}
+
+.clay-btn-purple:hover {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: 
+    0 10px 30px rgba(123, 57, 252, 0.6),
+    inset 2px 2px 4px rgba(255, 255, 255, 0.5);
+}
+
+/* Glassmorphism Panel */
+.glass-panel {
+  background: rgba(10, 15, 28, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(0, 229, 255, 0.25);
+  box-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.5);
+}
+
+.glass-card-alert {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  box-shadow: 
+    0 0 35px rgba(239, 68, 68, 0.3),
+    inset 2px 2px 4px rgba(255, 255, 255, 0.08);
+}
+
+/* Pulse Animation for Critical Red Alerts */
+@keyframes alertPulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 20px rgba(239, 68, 68, 0.7);
+  }
+  50% {
+    opacity: 0.75;
+    box-shadow: 0 0 40px rgba(239, 68, 68, 0.95);
+  }
+}
+
+.animate-alert-pulse {
+  animation: alertPulse 1.8s infinite ease-in-out;
+}
+
+/* Text Glow Effects */
+.text-shadow-glow {
+  text-shadow: 0 0 15px rgba(0, 229, 255, 0.6);
+}
+
+.text-shadow-purple {
+  text-shadow: 0 0 15px rgba(123, 57, 252, 0.6);
+}
+
+.text-shadow-red {
+  text-shadow: 0 0 15px rgba(239, 68, 68, 0.7);
+}
