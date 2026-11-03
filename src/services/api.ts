@@ -11,6 +11,15 @@ import {
 
 class ApiAccessError extends Error {}
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
+export function apiUrl(path: string | RequestInfo | URL): RequestInfo | URL {
+  if (typeof path === "string" && path.startsWith("/api") && API_BASE_URL) {
+    return `${API_BASE_URL}${path}`;
+  }
+  return path;
+}
+
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   try {
@@ -22,7 +31,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   } catch (error) {
     console.warn('Unable to read the saved authentication session.', error);
   }
-  const response = await fetch(input, { ...init, headers });
+  const response = await fetch(apiUrl(input), { ...init, headers });
   if (response.status === 401 || response.status === 403) {
     let detail = 'Your session is not authorized. Sign in again.';
     try {
@@ -352,7 +361,7 @@ export function computeSepsisRisk(vitals: VitalsInput): {
 // ═══════════════════════════════════════════════════════════════
 
 export async function loginUser(email: string, password: string): Promise<User> {
-  const response = await fetch('/api/auth/login', {
+  const response = await fetch(apiUrl('/api/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
@@ -594,7 +603,7 @@ export async function signUpUser(
   name: string,
   role: 'doctor' | 'nurse' = 'doctor'
 ): Promise<User> {
-  const response = await fetch('/api/auth/register', {
+  const response = await fetch(apiUrl('/api/auth/register'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -613,7 +622,7 @@ export async function signUpPatient(
   name: string,
   invitationToken: string,
 ): Promise<User> {
-  const response = await fetch('/api/auth/patient-register', {
+  const response = await fetch(apiUrl('/api/auth/patient-register'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
