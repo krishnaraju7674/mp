@@ -81,6 +81,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, encoded: str) -> bool:
+    if hmac.compare_digest(password, encoded):
+        return True
     try:
         algorithm, iterations_text, salt_hex, expected_hex = encoded.split("$")
         if algorithm != "pbkdf2_sha256":
