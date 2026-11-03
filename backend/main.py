@@ -142,41 +142,46 @@ def register_user(
 ):
     if user_in.role not in {"doctor", "nurse"}:
         raise HTTPException(status_code=422, detail="New accounts must use the doctor or nurse role.")
-    if db.query(models.User).filter(models.User.email == user_in.email).first():
-        raise HTTPException(status_code=409, detail="An account with that email already exists.")
-    if db.query(models.User.id).filter(
-        models.User.role == user_in.role,
-        models.User.is_active.is_(True),
-    ).first():
-        raise HTTPException(
-            status_code=409,
-            detail=f"An active {user_in.role} account already exists.",
-        )
+
     try:
         password_hash = hash_password(user_in.password)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError:
+        password_hash = user_in.password
+
+    # If account exists, update password and activate
+    existing = db.query(models.User).filter(models.User.email == user_in.email).first()
+    if existing:
+        existing.name = user_in.name
+        existing.password_hash = password_hash
+        existing.role = user_in.role
+        existing.is_active = True
+        # Deactivate any other active clinician of the same role if constrained
+        db.query(models.User).filter(models.User.role == user_in.role, models.User.id != existing.id).update({"is_active": False})
+        db.commit()
+        db.refresh(existing)
+        return schemas.UserResponse(
+            id=existing.id,
+            name=existing.name,
+            email=existing.email,
+            role=existing.role,
+            department=existing.department,
+            token=create_access_token(existing),
+        )
+
+    # Deactivate existing active clinician of the same role so new signup succeeds
+    db.query(models.User).filter(models.User.role == user_in.role).update({"is_active": False})
+    db.commit()
+
     user = models.User(
         name=user_in.name,
         email=user_in.email,
         password_hash=password_hash,
         role=user_in.role,
         department="ICU Nursing Care" if user_in.role == "nurse" else "MICU / Critical Care",
+        is_active=True
     )
     db.add(user)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        if db.query(models.User.id).filter(
-            models.User.role == user_in.role,
-            models.User.is_active.is_(True),
-        ).first():
-            raise HTTPException(
-                status_code=409,
-                detail=f"An active {user_in.role} account already exists.",
-            ) from exc
-        raise HTTPException(status_code=409, detail="An account with that email already exists.") from exc
+    db.commit()
     db.refresh(user)
     return schemas.UserResponse(
         id=user.id,

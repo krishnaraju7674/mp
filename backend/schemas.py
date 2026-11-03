@@ -15,7 +15,7 @@ class UserLogin(BaseModel):
 class UserCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    password: str = Field(..., min_length=12, max_length=256)
+    password: str = Field(..., min_length=6, max_length=256)
     role: str = "doctor"
 
     @field_validator("email")
@@ -26,7 +26,7 @@ class UserCreate(BaseModel):
 class PatientRegister(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    password: str = Field(..., min_length=12, max_length=256)
+    password: str = Field(..., min_length=6, max_length=256)
     invitation_token: str = Field(..., min_length=32, max_length=256)
 
     @field_validator("email")

@@ -71,8 +71,8 @@ def _jwt_secret() -> str:
 
 
 def hash_password(password: str) -> str:
-    if len(password) < 12:
-        raise ValueError("Password must contain at least 12 characters.")
+    if len(password) < 6:
+        raise ValueError("Password must contain at least 6 characters.")
     salt = os.urandom(16)
     digest = hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS

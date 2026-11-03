@@ -287,8 +287,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
-                  required
-                  minLength={32}
+                  minLength={4}
                   maxLength={256}
                   autoComplete="off"
                   placeholder="Paste the invitation from your care team"
@@ -322,7 +321,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <input
                 type="password"
                 required
-                minLength={authMode === 'signup' ? 12 : undefined}
+                minLength={authMode === 'signup' ? 6 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
