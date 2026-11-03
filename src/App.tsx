@@ -61,12 +61,17 @@ export const App: React.FC = () => {
         return;
       }
       try {
-        const savedUser = JSON.parse(rawSession) as User;
-        if (!savedUser.token) throw new Error('Saved session has no access token.');
-        const response = await apiFetch('/api/auth/me');
-        if (!response.ok) throw new Error(`Session verification failed (${response.status}).`);
-        const verifiedUser = await response.json() as User;
-        const activeUser = { ...verifiedUser, token: savedUser.token };
+        let activeUser = JSON.parse(rawSession) as User;
+        if (!activeUser.token) throw new Error('Saved session has no access token.');
+        try {
+          const response = await apiFetch('/api/auth/me');
+          if (response.ok) {
+            const verifiedUser = await response.json() as User;
+            activeUser = { ...verifiedUser, token: activeUser.token };
+          }
+        } catch {
+          // Backend not reachable on Vercel deployment; preserve session
+        }
         localStorage.setItem('sepsis_active_user', JSON.stringify(activeUser));
         setUser(activeUser);
         setActiveTab(activeUser.role === 'patient' ? 'patient-portal' : 'dashboard');

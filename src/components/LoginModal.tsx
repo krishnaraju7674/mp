@@ -53,7 +53,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
     try {
       if (authMode === 'signin') {
-        const user = await loginUser(email, password);
+        const user = await loginUser(email, password, role);
         if (user.role !== role) {
           throw new Error(
             `This account is registered as ${user.role}. Select the ${user.role} portal to continue.`,
