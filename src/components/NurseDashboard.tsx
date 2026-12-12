@@ -1,10 +1,11 @@
+import { Handovers } from './CareUpdates';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   User, Patient, VitalsInput, AlertItem,
   NurseTask, RiskTier, ConditionTrend, DeteriorationComparison, ShapFactor, PatientHistoryEntry
 } from '../types';
 import {
-  getLocalNurseTasks, completeNurseTask, createNurseTask, acknowledgeAlert,
+  fetchNurseTasks, completeNurseTask, createNurseTask, acknowledgeAlert,
   computeDeterioration, createPatient, predictSepsisRisk, fetchPatients,
   fetchAlerts, fetchPatientHistory
 } from '../services/api';
@@ -78,6 +79,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
   const [selectedActionStatus, setSelectedActionStatus] = useState<string>('Physician notified');
 
   // New Patient Form State
+  const [portalEmail, setPortalEmail] = useState('');
   const [newPatientForm, setNewPatientForm] = useState({
     patient_code: `P${Date.now().toString().slice(-6)}`,
     name: '',
@@ -144,8 +146,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
   const refreshData = async () => {
     try {
     setLoadError('');
-    const [loadedPatients, loadedAlerts] = await Promise.all([fetchPatients(), fetchAlerts()]);
-    const loadedTasks = getLocalNurseTasks();
+    const [loadedPatients, loadedAlerts, loadedTasks] = await Promise.all([fetchPatients(), fetchAlerts(), fetchNurseTasks()]);
     setPatients(loadedPatients);
     setAlerts(loadedAlerts);
     setTasks(loadedTasks);
@@ -166,6 +167,11 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
 
   useEffect(() => {
     refreshData();
+    const id = window.setInterval(() => {
+      fetchNurseTasks().then(setTasks).catch(error => setLoadError(error.message));
+      fetchAlerts().then(setAlerts).catch(error => setLoadError(error.message));
+    }, 30000);
+    return () => window.clearInterval(id);
   }, []);
 
   // Load history when selectedPatientId changes
@@ -372,8 +378,8 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
   };
 
   const handleCompleteTask = async (taskId: string) => {
-    const nurseName = currentUser.name || 'Nurse Staff';
-    const updated = await completeNurseTask(taskId, nurseName);
+    const updated = await completeNurseTask(taskId).catch(error => window.alert(error.message));
+    if (!updated) return;
     setTasks(updated);
   };
 
@@ -381,16 +387,17 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
     e.preventDefault();
     if (!newTaskInput.task.trim() || !newTaskInput.due_time.trim()) return;
 
-    const patient = patients.find(p => p.id === newTaskInput.patient_id);
-    await createNurseTask({
-      patient_id: newTaskInput.patient_id,
+    const patient = patients.find(p => p.id === newTaskInput.patient_id) || patients[0];
+    if (!patient) return window.alert('Assign a patient before creating a task.');
+    const saved = await createNurseTask({
+      patient_id: patient.id,
       patient_name: patient?.name || 'Patient',
       room: patient?.bed_number || 'ICU',
       task: newTaskInput.task,
       due_time: newTaskInput.due_time,
       priority: newTaskInput.priority
-    });
-
+    }).catch(error => window.alert(error.message));
+    if (!saved) return;
     setShowNewTaskModal(false);
     setNewTaskInput({
       patient_id: patients[0]?.id || '',
@@ -475,12 +482,14 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
       const newPatientRecord = await createPatient({
         patient_code: newPatientForm.patient_code.toUpperCase(),
         name: newPatientForm.name,
+        portal_email: portalEmail.trim() || undefined,
         age: ageNum,
         gender: newPatientForm.gender,
         bed_number: newPatientForm.bed_number,
         department: 'MICU Bedside',
         admission_date: new Date().toISOString()
       });
+      setPortalEmail('');
       const calculatedMap = parseFloat(newPatientForm.map) || (sbpNum + 2 * dbpNum) / 3;
 
       const vitalsInput: VitalsInput = {
@@ -624,195 +633,8 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
     <div className="space-y-6 animate-fade-in font-sans pb-12">
 
       {/* ── 1. HEADER / TOP NAVIGATION ── */}
-      <header className="rounded-3xl bg-[#0F172A]/90 border border-slate-700/60 p-5 shadow-2xl backdrop-blur-xl">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-700/50">
-          <div className="flex items-center space-x-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-500 to-indigo-600 flex items-center justify-center shadow-[0_0_20px_rgba(147,51,234,0.35)] shrink-0">
-              <HeartPulse className="w-6 h-6 text-white animate-pulse" />
-            </div>
-            {loadError && (
-              <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200">
-                {loadError}
-              </div>
-            )}
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="text-[11px] font-mono font-bold tracking-wider uppercase text-purple-400">
-                  Early Sepsis Risk Prediction & CDSS
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-purple-500/20 text-purple-300 border border-purple-400/30">
-                  RN Portal
-                </span>
-              </div>
-              <h1 className="text-2xl font-black text-white tracking-tight flex items-center gap-2">
-                Nurse Dashboard
-              </h1>
-            </div>
-          </div>
-
-          <div className="flex items-center space-x-3 self-end md:self-center">
-            {/* Last updated indicator */}
-            <div className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span>Last updated: <strong>{lastRefreshedTime}</strong></span>
-              <button
-                onClick={refreshData}
-                title="Refresh observations"
-                className="ml-1 p-1 hover:text-white transition-colors cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Notification Bell */}
-            <div className="relative">
-              <button
-                onClick={() => setShowNotificationDropdown(!showNotificationDropdown)}
-                className="relative p-2.5 rounded-xl bg-slate-800 border border-slate-700 hover:bg-slate-700/70 text-slate-200 transition-colors cursor-pointer"
-                title="Bedside Notifications"
-              >
-                <Bell className="w-5 h-5" />
-                {activeAlerts.length > 0 && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
-                    {activeAlerts.length}
-                  </span>
-                )}
-              </button>
-
-              {/* Notification Dropdown */}
-              {showNotificationDropdown && (
-                <div className="absolute right-0 mt-2 w-80 md:w-96 rounded-2xl bg-[#0D1527] border border-slate-700 shadow-2xl p-4 z-50 animate-fade-in space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-700">
-                    <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                      <AlertOctagon className="w-4 h-4 text-rose-400" />
-                      Active Bedside Alerts ({activeAlerts.length})
-                    </h4>
-                    <button
-                      onClick={() => { setActiveTab('alerts'); setShowNotificationDropdown(false); }}
-                      className="text-[11px] text-purple-400 hover:underline cursor-pointer"
-                    >
-                      View All
-                    </button>
-                  </div>
-
-                  {activeAlerts.length === 0 ? (
-                    <p className="text-xs text-slate-400 py-3 text-center">No unacknowledged bedside alarms.</p>
-                  ) : (
-                    <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
-                      {activeAlerts.slice(0, 4).map(alert => (
-                        <div key={alert.id} className="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${getTierBadgeBg(alert.risk_level)}`}>
-                              {alert.risk_level.toUpperCase()}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">{alert.room || 'ICU'}</span>
-                          </div>
-                          <p className="text-slate-200 font-medium text-[11px] line-clamp-2">{alert.message}</p>
-                          <div className="flex items-center justify-between pt-1">
-                            <button
-                              onClick={() => { handleViewPatient(alert.patient_id); setShowNotificationDropdown(false); }}
-                              className="text-[11px] text-cyan-400 hover:underline cursor-pointer"
-                            >
-                              View Patient
-                            </button>
-                            <button
-                              onClick={() => handleConfirmAcknowledge(alert.id)}
-                              className="text-[11px] px-2 py-0.5 rounded bg-purple-600/80 hover:bg-purple-600 text-white font-medium cursor-pointer"
-                            >
-                              Acknowledge
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Nurse Profile Badge */}
-            <div className="flex items-center space-x-2.5 px-3.5 py-1.5 rounded-xl bg-slate-800/90 border border-slate-700">
-              <div className="w-7 h-7 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-400/30 flex items-center justify-center font-bold text-xs">
-                RN
-              </div>
-              <div className="text-left hidden sm:block">
-                <div className="text-xs font-bold text-white leading-tight">
-                  {currentUser.name || 'Nurse Sarah Jenkins, RN'}
-                </div>
-                <div className="text-[10px] text-slate-400">
-                  {currentUser.department || 'ICU Bedside Care'}
-                </div>
-              </div>
-            </div>
-
-            {/* Logout */}
-            <button
-              onClick={onLogout}
-              className="p-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 transition-colors cursor-pointer"
-              title="Sign Out"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Horizontal Navigation Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3">
-          <nav className="flex flex-wrap items-center gap-1.5">
-            {[
-              { id: 'dashboard', label: 'Dashboard', icon: Activity },
-              { id: 'patients', label: 'Patients', icon: Users, badge: patients.length },
-              { id: 'add-patient', label: '+ Add New Patient', icon: Plus, highlight: true },
-              { id: 'alerts', label: 'Alerts', icon: AlertTriangle, alertBadge: activeAlerts.length },
-              { id: 'tasks', label: 'Tasks', icon: CheckCircle2, taskBadge: pendingTasks.length },
-            ].map(tab => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id as NurseTab)}
-                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition-all cursor-pointer ${
-                    tab.highlight
-                      ? isActive
-                        ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-500/20 border border-emerald-400/50'
-                        : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40'
-                      : isActive
-                        ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30 border border-purple-400'
-                        : 'bg-slate-800/70 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/60'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{tab.label}</span>
-                  {tab.badge !== undefined && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-700 text-slate-200">
-                      {tab.badge}
-                    </span>
-                  )}
-                  {tab.alertBadge !== undefined && tab.alertBadge > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-rose-500 text-white font-bold">
-                      {tab.alertBadge}
-                    </span>
-                  )}
-                  {tab.taskBadge !== undefined && tab.taskBadge > 0 && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500 text-slate-900 font-black">
-                      {tab.taskBadge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Quick Active Patient Selector if in detail view */}
-          {activeTab === 'patient-detail' && currentPatient && (
-            <div className="flex items-center space-x-2 text-xs text-purple-300 bg-purple-950/40 px-3 py-1.5 rounded-xl border border-purple-500/30">
-              <Bed className="w-3.5 h-3.5" />
-              <span>Viewing: <strong>{currentPatient.patient_code} ({currentPatient.name})</strong></span>
-            </div>
-          )}
-        </div>
-      </header>
+      {loadError && <p role="alert">{loadError}</p>}
+      <div className="refresh-row">Last refreshed {lastRefreshedTime}<button onClick={refreshData}>Refresh</button></div>
 
       {/* Safety Notice Banner */}
       <div className="px-4 py-2.5 rounded-2xl bg-amber-950/30 border border-amber-500/30 flex items-center justify-between text-xs text-amber-200/90 shadow-sm">
@@ -1339,6 +1161,11 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
                   {formErrors.name && <p className="text-[10px] text-rose-400 mt-1">{formErrors.name}</p>}
                 </div>
 
+                <label className="md:col-span-2 text-xs font-semibold">Patient portal email (optional)
+                  <input type="email" className="mt-1 w-full rounded-xl border px-3 py-2"
+                    placeholder="Patient’s own email" value={portalEmail} onChange={e => setPortalEmail(e.target.value)}/>
+                  <span className="block mt-1 font-normal">The record links automatically when the patient verifies this email.</span>
+                </label>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">Age *</label>
                   <input
@@ -1673,7 +1500,8 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
           </header>
           {currentPatient ? (
             <MedicalReportPanel
-              patientId={currentPatient.id}
+              key={currentPatient.id}
+                patientId={currentPatient.id}
               canManageAccess
               patient={currentPatient}
               section={activeTab === 'symptom-analysis' ? 'symptoms' : activeTab === 'report-comparison' ? 'comparison' : 'reports'}
@@ -2674,7 +2502,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
                         <span>({task.patient_name} • {task.room})</span>
                       </div>
                       <span className="text-[11px] text-slate-500 font-mono">
-                        Completed by {task.completed_by || 'Nurse'} at {task.completed_at || '12:00 PM'}
+                        Completed by {task.completed_by || 'Nurse'} at {task.completed_at && new Date(task.completed_at + 'Z').toLocaleString()}
                       </span>
                     </div>
                   ))}
@@ -2684,6 +2512,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
 
           </div>
 
+          <Handovers patients={patients} canWrite/>
           {/* Add Bedside Task Modal */}
           {showNewTaskModal && (
             <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -2705,7 +2534,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
                   <div>
                     <label className="block text-xs font-semibold text-slate-300 mb-1">Assign to Patient</label>
                     <select
-                      value={newTaskInput.patient_id}
+                      value={newTaskInput.patient_id || patients[0]?.id || ''}
                       onChange={(e) => setNewTaskInput({ ...newTaskInput, patient_id: e.target.value })}
                       className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs text-white focus:outline-none"
                     >

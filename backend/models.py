@@ -11,9 +11,8 @@ class User(Base):
             "uq_one_active_clinician_per_role",
             "role",
             unique=True,
-            sqlite_where=text("role IN ('doctor', 'nurse') AND is_active = 1"),
-            postgresql_where=text("role IN ('doctor', 'nurse') AND is_active = true"),
-        ),
+            sqlite_where=text("role IN ('doctor', 'nurse') AND is_active = 1 AND password_hash != 'supabase'"),
+        ).ddl_if(dialect="sqlite"),
     )
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -192,9 +191,68 @@ class PatientPortalLink(Base):
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     patient_id = Column(String, ForeignKey("patients.id"), nullable=False)
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
-    invitation_id = Column(String, ForeignKey("patient_invitations.id"), nullable=False, unique=True)
+    invitation_id = Column(String, ForeignKey("patient_invitations.id"), nullable=True, unique=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     patient = relationship("Patient")
     user = relationship("User")
     invitation = relationship("PatientInvitation")
+
+class DoctorNote(Base):
+    __tablename__ = "doctor_notes"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    patient_id = Column(String, ForeignKey("patients.id"), index=True, nullable=False)
+    author_id = Column(String, ForeignKey("users.id"), nullable=False)
+    note = Column(Text, nullable=False)
+    timestamp = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime)
+
+
+class NurseTask(Base):
+    __tablename__ = "nurse_tasks"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    patient_id = Column(String, ForeignKey("patients.id"), index=True, nullable=False)
+    author_id = Column(String, ForeignKey("users.id"), nullable=False)
+    task = Column(Text, nullable=False)
+    due_time = Column(String, nullable=False)
+    priority = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    completed_by = Column(String, ForeignKey("users.id"))
+    completed_at = Column(DateTime)
+
+class ShiftHandover(Base):
+    __tablename__ = "shift_handovers"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    patient_id = Column(String, ForeignKey("patients.id"), nullable=False, index=True)
+    author_id = Column(String, ForeignKey("users.id"), nullable=False)
+    note = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor = Column(String, nullable=False)
+    action = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    message = Column(String, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    read_at = Column(DateTime)
+
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+    user_id = Column(String, ForeignKey("users.id"), primary_key=True)
+    display_name = Column(String, nullable=False)
+
+class PortalEmail(Base):
+    __tablename__ = "portal_emails"
+    email = Column(String, primary_key=True)
+    patient_id = Column(String, ForeignKey("patients.id"), unique=True)
+    verified_user_id = Column(String, ForeignKey("users.id"), unique=True)

@@ -1,7 +1,10 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import ReactDOM from 'react-dom/client';
+import { AppUpdate } from './components/AppUpdate';
 import App from './App';
+import '@fontsource-variable/dm-sans';
 import './index.css';
+import './light.css';
 
 interface Props {
   children: ReactNode;
@@ -65,6 +68,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <App />
+      <AppUpdate />
     </ErrorBoundary>
   </React.StrictMode>
 );
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator && !(window as any).Capacitor?.isNativePlatform?.()) {
+  navigator.serviceWorker.register('/sw.js').catch(() => console.warn('Static cache unavailable.'));
+}

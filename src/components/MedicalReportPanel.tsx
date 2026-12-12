@@ -1,8 +1,9 @@
+import { saveFile } from '../services/saveFile';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   analyzeMedicalReport,
   correctMedicalReportMeasurements,
-  createPatientInvitation,
+  submitRecord,
   createSymptomAssessment,
   downloadMedicalReport,
   fetchMedicalReports,
@@ -205,9 +206,9 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
   const [savingReview, setSavingReview] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [downloadingId, setDownloadingId] = useState('');
-  const [invitation, setInvitation] = useState<{ token: string; expires_at: string } | null>(null);
-  const [creatingInvitation, setCreatingInvitation] = useState(false);
   const [savingSymptoms, setSavingSymptoms] = useState(false);
+  const [portalEmail, setPortalEmail] = useState('');
+  const [portalStatus, setPortalStatus] = useState('');
   const [downloadingAnalysis, setDownloadingAnalysis] = useState(false);
   const [error, setError] = useState('');
 
@@ -260,7 +261,7 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
   };
 
   useEffect(() => {
-    setInvitation(null);
+
     loadReports();
     fetchSymptomAssessments(patientId)
       .then(setSymptomAssessments)
@@ -279,7 +280,9 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
           fetchSymptomAssessments(patientId),
         ]);
         if (!active) return;
-        setReports(loadedReports.slice().sort(reportDateOrder));
+        const ordered = loadedReports.slice().sort(reportDateOrder);
+        setReports(ordered);
+        setSelectedReportId(id => ordered.some(report => report.id === id) ? id : ordered[0]?.id || '');
         setSymptomAssessments(loadedAssessments);
       } catch (refreshError) {
         if (active) {
@@ -1016,38 +1019,6 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
     }
   };
 
-  const handleCreateInvitation = async () => {
-    setCreatingInvitation(true);
-    setError('');
-    try {
-      setInvitation(await createPatientInvitation(patientId));
-    } catch (invitationError) {
-      setError(invitationError instanceof Error ? invitationError.message : 'Unable to create a patient invitation.');
-    } finally {
-      setCreatingInvitation(false);
-    }
-  };
-
-  const handleCopyInvitation = async () => {
-    if (!invitation) return;
-    try {
-      await navigator.clipboard.writeText(invitation.token);
-    } catch {
-      setError('Clipboard access is unavailable. Select and copy the invitation token manually.');
-    }
-  };
-
-  const handleCopySignupLink = async () => {
-    if (!invitation) return;
-    const signupUrl = new URL(window.location.href);
-    signupUrl.searchParams.set('patientInvitation', invitation.token);
-    try {
-      await navigator.clipboard.writeText(signupUrl.toString());
-    } catch {
-      setError('Clipboard access is unavailable. Copy the invitation token and share it with the patient.');
-    }
-  };
-
   const handleSaveSymptoms = async (event: React.FormEvent) => {
     event.preventDefault();
     const symptoms = otherSymptomText.trim()
@@ -1163,13 +1134,19 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
       write(`Tests: ${recommendedTests.map((test) => test.name).join(', ') || 'Treating doctor to determine if needed'}.`);
       write(`Clinical team: ${suggestedDoctors.map((doctor) => doctor.name).join(', ') || 'Treating clinician'}.`);
       write('Research model estimate only; not clinically validated or calibrated and not a diagnosis. Clinical warning signs take priority; a low estimate does not rule out sepsis.', 9, 2);
-      pdf.save(`sepsis-analysis-report-${selectedReport.id.slice(0, 8)}.pdf`);
+      await saveFile(pdf.output('blob'), `sepsis-analysis-report-${selectedReport.id.slice(0, 8)}.pdf`);
     } catch (downloadError) {
       setError(downloadError instanceof Error ? downloadError.message : 'Unable to generate the analysis PDF.');
     } finally {
       setDownloadingAnalysis(false);
     }
   };
+
+  if (readOnly && !selectedReport) {
+    return <section className="paper"><h3>My reports</h3>
+      <p>{error || (loading ? 'Loading reports…' : 'Your care team has not shared any reports yet.')}</p>
+    </section>;
+  }
 
   if (section === 'comparison') {
     return (
@@ -1251,6 +1228,35 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
           </div>
         </header>
 
+        {canManageAccess && !readOnly && <details>
+          <summary className="cursor-pointer text-blue-700">Link patient by email</summary>
+          <form className="profile-form" onSubmit={async event => {
+            event.preventDefault();
+            try {
+              await submitRecord('/api/patients/' + patientId + '/portal-email', {email:portalEmail.trim()}, 'PUT');
+              setPortalStatus('Email saved. Access starts when the patient verifies this email.');
+              setPortalEmail('');
+            } catch (e) { setPortalStatus((e as Error).message); }
+          }}>
+            <label>Patient portal email<input type="email" required value={portalEmail}
+              onChange={event => setPortalEmail(event.target.value)}/></label>
+            <button className="action">Save email</button>
+            <p role="status">{portalStatus}</p>
+          </form>
+        </details>}
+        {reports.length > 0 && <div className="report-picker">
+          <select aria-label="Select a report" value={selectedReportId} onChange={e => {
+            setSelectedReportId(e.target.value);
+            setDrafts({});
+          }}>
+            {reports.map(report => <option key={report.id} value={report.id}>
+              {new Date(report.created_at).toLocaleDateString()} · {report.original_filename}
+            </option>)}
+          </select>
+          {selectedReport && <button disabled={!!downloadingId} onClick={() => handleDownload(selectedReport)}>
+            <Download size={16}/> Download original
+          </button>}
+        </div>}
         {error && <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/30 p-3 text-xs text-red-200">{error}</p>}
 
         <section className={`rounded-2xl border p-5 sm:p-7 ${
@@ -1525,17 +1531,6 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
         </div>
         {section !== 'symptoms' && (
           <div className="flex flex-wrap gap-2">
-          {canManageAccess && (
-            <button
-              type="button"
-              onClick={handleCreateInvitation}
-              disabled={creatingInvitation}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-clinical-teal/50 px-4 py-2.5 text-xs font-bold text-clinical-teal disabled:opacity-50"
-            >
-              {creatingInvitation && <Activity className="h-4 w-4 animate-spin" />}
-              Invite patient to portal
-            </button>
-          )}
           {!readOnly && (
             <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-clinical-teal to-clinical-cyan px-4 py-2.5 text-xs font-bold text-slate-950">
               {uploading ? <Activity className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
@@ -1570,32 +1565,6 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
             ? <>Selected report: <strong className="text-white">{selectedReport.original_filename}</strong>. Review the extracted values below, confirm the clinician review, then select <strong className="text-clinical-teal">Analyze report</strong>. Unsupported or missing required values will be reported instead of generating a prediction.</>
             : 'Upload a report to extract and review its clinical measurements. The Analyze report action will appear here after upload.'}
         </p>
-      )}
-
-      {section !== 'symptoms' && invitation && (
-        <div className="space-y-2 rounded-xl border border-clinical-teal/30 bg-clinical-teal/5 p-3">
-          <p className="text-xs text-white">One-time patient signup token — expires {new Date(invitation.expires_at).toLocaleString()}.</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="min-w-0 flex-1 break-all rounded-lg bg-black/30 p-2 text-[10px] text-clinical-teal">{invitation.token}</code>
-            <button
-              type="button"
-              onClick={handleCopyInvitation}
-              className="inline-flex items-center gap-1 rounded-lg border border-clinical-border/40 px-2.5 py-2 text-xs text-white"
-            >
-              <Copy className="h-3.5 w-3.5" /> Copy token
-            </button>
-            <button
-              type="button"
-              onClick={handleCopySignupLink}
-              className="inline-flex items-center gap-1 rounded-lg border border-clinical-border/40 px-2.5 py-2 text-xs text-white"
-            >
-              <Copy className="h-3.5 w-3.5" /> Copy signup link
-            </button>
-          </div>
-          <p className="text-[10px] text-clinical-muted">
-            Share the link securely; the patient can create their account with it. Generating a new invitation invalidates this one.
-          </p>
-        </div>
       )}
 
       <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-100">

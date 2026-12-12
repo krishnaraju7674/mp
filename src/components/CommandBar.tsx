@@ -3,11 +3,13 @@ import { Search, X, User, ShieldAlert, Activity, FileText, Calculator, Database,
 
 interface CommandBarProps {
   isOpen: boolean;
+  role: string;
+  onOpen: () => void;
   onClose: () => void;
   onNavigateTab: (tab: string) => void;
 }
 
-export const CommandBar: React.FC<CommandBarProps> = ({ isOpen, onClose, onNavigateTab }) => {
+export const CommandBar: React.FC<CommandBarProps> = ({ isOpen, onClose, onOpen, role, onNavigateTab }) => {
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -16,7 +18,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({ isOpen, onClose, onNavig
         e.preventDefault();
         if (isOpen) onClose();
         else {
-          // Open handled by parent or state
+          onOpen();
         }
       }
       if (e.key === 'Escape' && isOpen) {
@@ -30,15 +32,20 @@ export const CommandBar: React.FC<CommandBarProps> = ({ isOpen, onClose, onNavig
   if (!isOpen) return null;
 
   const actions = [
-    { title: 'Xero Hero Landing', desc: 'Interactive full-screen Xero hero visual showcase', tab: 'hero', icon: Sparkles },
-    { title: 'DesignPro Hero', desc: 'Transformative product leadership hero section', tab: 'hero-designpro', icon: Sparkles },
-    { title: 'Patient Directory', desc: 'Browse and filter ICU patients by risk tier', tab: 'patients', icon: User },
-    { title: 'Vitals Predictor', desc: 'Evaluate entered vitals when a trained model artifact is available', tab: 'vitals-entry', icon: Activity },
-    { title: 'AI Assistant', desc: 'Consult Gemini AI Clinical Brain for medical insights', tab: 'ai-assistant', icon: Brain },
-    { title: 'ML Dataset & Training Pipeline', desc: 'Upload a supported labeled CSV and review measured holdout metrics', tab: 'dataset-pipeline', icon: Database },
-    { title: 'Medical Calculators', desc: 'Calculate qSOFA, SIRS, and MAP scores', tab: 'calculators', icon: Calculator },
-    { title: 'Emergency Alerts', desc: 'Review critical sepsis notifications log', tab: 'alerts', icon: ShieldAlert },
-    { title: 'Clinical Reports', desc: 'Export patient discharge & transfer summary', tab: 'reports', icon: FileText }
+    {title: 'Dashboard', desc: 'Overview', tab: 'dashboard', icon: Activity},
+    {title: 'Patients', desc: 'Find patient records', tab: 'patients', icon: User},
+    {title: 'Alerts', desc: 'Review alerts', tab: 'alerts', icon: ShieldAlert},
+    {title: 'Clinical protocols', desc: 'About sepsis', tab: 'about', icon: FileText},
+    ...(role === 'admin' ? [
+      {title: 'Administration', desc: 'Manage access', tab: 'admin', icon: User},
+      {title: 'Dataset pipeline', desc: 'Validate local data', tab: 'dataset-pipeline', icon: Database},
+      {title: 'Calculators', desc: 'Clinical calculators', tab: 'calculators', icon: Calculator},
+    ] : [
+      {title: 'Clinical Reports', desc: 'Review reports', tab: 'clinical-reports', icon: FileText},
+      {title: 'Symptom Analysis', desc: 'Review symptoms', tab: 'symptom-analysis', icon: Activity},
+      {title: 'Compare Reports', desc: 'Compare measurements', tab: 'report-comparison', icon: FileText},
+    ]),
+    ...(role === 'nurse' ? [{title: 'Tasks', desc: 'Nursing tasks', tab: 'tasks', icon: Activity}] : []),
   ];
 
   const filtered = actions.filter(
@@ -57,7 +64,7 @@ export const CommandBar: React.FC<CommandBarProps> = ({ isOpen, onClose, onNavig
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command, patient, calculator, or feature (Press Esc to close)..."
+            placeholder="Search tools…"
             className="flex-1 bg-transparent text-sm text-white placeholder-slate-400 focus:outline-none font-sans"
           />
           <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">

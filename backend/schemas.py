@@ -4,6 +4,7 @@ from datetime import datetime
 
 # User Schemas
 class UserLogin(BaseModel):
+    staff_key: str = ""
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str
 
@@ -13,6 +14,7 @@ class UserLogin(BaseModel):
         return value.strip().lower()
 
 class UserCreate(BaseModel):
+    staff_key: str = ""
     name: str = Field(..., min_length=1, max_length=160)
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(..., min_length=6, max_length=256)
@@ -23,16 +25,19 @@ class UserCreate(BaseModel):
     def normalize_email(cls, value: str) -> str:
         return value.strip().lower()
 
-class PatientRegister(BaseModel):
-    name: str = Field(..., min_length=1, max_length=160)
-    email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    password: str = Field(..., min_length=6, max_length=256)
-    invitation_token: str = Field(..., min_length=32, max_length=256)
+class PatientRegister(UserLogin):
+    password: str = Field(min_length=6, max_length=256)
+    name: str = Field(default="", max_length=160)
 
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: str) -> str:
-        return value.strip().lower()
+
+class PortalAddress(BaseModel):
+    email: str = Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class EmailProof(BaseModel):
+    code: str = Field(min_length=8, max_length=512)
+    verifier: str = Field(min_length=43, max_length=128)
+
 
 class PatientCareTeamAssignment(BaseModel):
     user_id: str = Field(..., min_length=1)
@@ -47,6 +52,7 @@ class UserResponse(BaseModel):
 
 # Patient Schemas
 class PatientCreate(BaseModel):
+    portal_email: Optional[str] = Field(default=None, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     patient_code: str
     name: str
     age: int
@@ -205,3 +211,20 @@ class SymptomAssessmentCreate(BaseModel):
         if invalid:
             raise ValueError(f"Unsupported symptom selections: {', '.join(sorted(invalid))}.")
         return list(dict.fromkeys(value))
+
+class NoteInput(BaseModel):
+    note: str = Field(min_length=1, max_length=10000, pattern=r"\S")
+
+
+class TaskInput(BaseModel):
+    patient_id: str
+    task: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+    priority: str = Field(pattern="^(normal|moderate|high|critical)$")
+    due_time: str = Field(min_length=1, max_length=100)
+
+class AccountState(BaseModel):
+    active: bool
+
+
+class ProfileInput(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80, pattern=r"\S")

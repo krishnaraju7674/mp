@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import FastAPI, Depends, Header, HTTPException, UploadFile, File
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from urllib.parse import quote
+import supabase_gateway as cloud
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, text, func
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -23,11 +25,12 @@ from predict_service import (
     ModelUnavailableError,
     predictor_instance,
 )
-from physionet2019_pipeline import (
-    DatasetPipelineError,
-    PhysioNet2019Dataset,
-    dataset_status as physionet2019_dataset_status,
-)
+if not os.getenv("VERCEL"):
+    from physionet2019_pipeline import (
+        DatasetPipelineError,
+        PhysioNet2019Dataset,
+        dataset_status as physionet2019_dataset_status,
+    )
 from shap_explainer import shap_service_instance
 from security import (
     create_access_token, get_current_user, hash_password,
@@ -35,17 +38,31 @@ from security import (
 )
 from report_processing import CANONICAL_UNITS, extract_report, _canonicalize
 
-# Add the login-state column to existing databases before creating role constraints.
-if inspect(engine).has_table("users"):
-    user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
-    if "is_active" not in user_columns:
-        with engine.begin() as connection:
-            connection.execute(
-                text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
-            )
+if not os.getenv("VERCEL"):
+    # Add the login-state column to existing databases before creating role constraints.
+    if inspect(engine).has_table("users"):
+        user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        if "is_active" not in user_columns:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
+                )
 
-# Create database tables. Production deployments should apply explicit migrations.
-Base.metadata.create_all(bind=engine)
+    # Create database tables. Production deployments should apply explicit migrations.
+    if inspect(engine).has_table("patient_portal_links"):
+        legacy_link = next(c for c in inspect(engine).get_columns("patient_portal_links") if c["name"] == "invitation_id")
+        if not legacy_link["nullable"]:
+            with engine.begin() as conn:
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("ALTER TABLE patient_portal_links ALTER COLUMN invitation_id DROP NOT NULL"))
+                elif engine.dialect.name == "sqlite":
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    conn.exec_driver_sql("ALTER TABLE patient_portal_links RENAME TO old_portal_links")
+                    models.PatientPortalLink.__table__.create(conn)
+                    conn.exec_driver_sql("INSERT INTO patient_portal_links (id,patient_id,user_id,invitation_id,created_at) SELECT id,patient_id,user_id,invitation_id,created_at FROM old_portal_links")
+                    conn.exec_driver_sql("DROP TABLE old_portal_links")
+
+    Base.metadata.create_all(bind=engine)
 logger = logging.getLogger(__name__)
 REPORT_STORAGE_DIR = Path(__file__).resolve().parent / "secure_reports"
 
@@ -65,7 +82,7 @@ allowed_origins = [
 ]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=allowed_origins + ["http://localhost", "http://localhost:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -77,6 +94,9 @@ app.add_middleware(
 def read_root():
     return {
         "status": "online",
+        "database": engine.dialect.name,
+        "signup_provider": "supabase" if cloud.enabled else "local",
+        "report_storage": "supabase" if cloud.enabled else "local",
         "system": "Early Sepsis Risk Prediction & Clinical Decision Support System API",
         "version": "2.0.0",
         "docs": "/docs",
@@ -91,6 +111,8 @@ def get_model_status():
 
 @app.get("/api/admin/dataset/physionet/status", dependencies=[Depends(require_admin)])
 def get_physionet_dataset_status():
+    if os.getenv("VERCEL"):
+        raise HTTPException(503, "Dataset tools are available on the training computer.")
     return physionet2019_dataset_status()
 
 
@@ -119,135 +141,168 @@ def read_api_root():
         "endpoints": ["/api/auth/login", "/api/dashboard/summary", "/api/patients", "/api/predict"]
     }
 
-# 1. Auth Endpoint
+def account_response(user, confirmed=True):
+    return schemas.UserResponse(
+        id=user.id, name=user.name, email=user.email, role=user.role,
+        department=user.department, token=create_access_token(user) if confirmed else None,
+    )
+
+
+def provision_account(account, role, department):
+    user = models.User(name=account.name, email=account.email, role=role, department=department)
+    if cloud.enabled:
+        user.id, confirmed = cloud.authenticate(account.email, account.password, signup=True)
+        user.password_hash = "supabase"
+        return user, confirmed
+    user.password_hash = hash_password(account.password)
+    return user, True
+
+
+def check_staff_key(value: str):
+    expected = os.getenv("STAFF_ACCESS_KEY")
+    if expected and not secrets.compare_digest(value.encode(), expected.encode()):
+        raise HTTPException(403, "Staff access code required.")
+
+
 @app.post("/api/auth/login", response_model=schemas.UserResponse)
 def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.email == login_data.email).first()
-    if not user or not user.is_active or not verify_password(login_data.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    user = db.query(models.User).filter_by(email=login_data.email, is_active=True).first()
+    if not user:
+        raise HTTPException(401, "Invalid email or password.")
+    if user.password_hash == "supabase":
+        identity, confirmed = cloud.authenticate(login_data.email, login_data.password)
+        valid = confirmed and identity == user.id
+    else:
+        valid = verify_password(login_data.password, user.password_hash)
+    if not valid:
+        raise HTTPException(401, "Invalid email or password.")
+    if user.role != "patient":
+        check_staff_key(login_data.staff_key)
+    return account_response(user)
 
-    return schemas.UserResponse(
-        id=user.id,
-        name=user.name,
-        email=user.email,
-        role=user.role,
-        department=user.department,
-        token=create_access_token(user)
-    )
 
 @app.post("/api/auth/register", response_model=schemas.UserResponse)
-def register_user(
-    user_in: schemas.UserCreate,
-    db: Session = Depends(get_db),
-):
+def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
+    check_staff_key(user_in.staff_key)
     if user_in.role not in {"doctor", "nurse"}:
-        raise HTTPException(status_code=422, detail="New accounts must use the doctor or nurse role.")
-
-    try:
-        password_hash = hash_password(user_in.password)
-    except ValueError:
-        password_hash = user_in.password
-
-    # If account exists, update password and activate
-    existing = db.query(models.User).filter(models.User.email == user_in.email).first()
-    if existing:
-        existing.name = user_in.name
-        existing.password_hash = password_hash
-        existing.role = user_in.role
-        existing.is_active = True
-        # Deactivate any other active clinician of the same role if constrained
-        db.query(models.User).filter(models.User.role == user_in.role, models.User.id != existing.id).update({"is_active": False})
-        db.commit()
-        db.refresh(existing)
-        return schemas.UserResponse(
-            id=existing.id,
-            name=existing.name,
-            email=existing.email,
-            role=existing.role,
-            department=existing.department,
-            token=create_access_token(existing),
-        )
-
-    # Deactivate existing active clinician of the same role so new signup succeeds
-    db.query(models.User).filter(models.User.role == user_in.role).update({"is_active": False})
-    db.commit()
-
-    user = models.User(
-        name=user_in.name,
-        email=user_in.email,
-        password_hash=password_hash,
-        role=user_in.role,
-        department="ICU Nursing Care" if user_in.role == "nurse" else "MICU / Critical Care",
-        is_active=True
-    )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    return schemas.UserResponse(
-        id=user.id,
-        name=user.name,
-        email=user.email,
-        role=user.role,
-        department=user.department,
-        token=create_access_token(user),
-    )
-
-@app.post("/api/auth/patient-register", response_model=schemas.UserResponse)
-def register_patient(
-    patient_in: schemas.PatientRegister,
-    db: Session = Depends(get_db),
-):
-    if db.query(models.User).filter(models.User.email == patient_in.email).first():
-        raise HTTPException(status_code=409, detail="An account with that email already exists.")
-    token_hash = hashlib.sha256(patient_in.invitation_token.encode("utf-8")).hexdigest()
-    invitation = (
-        db.query(models.PatientInvitation)
-        .filter(models.PatientInvitation.token_hash == token_hash)
-        .with_for_update()
-        .first()
-    )
-    now = datetime.datetime.utcnow()
-    if not invitation or invitation.used_at or invitation.expires_at <= now:
-        raise HTTPException(status_code=401, detail="The patient invitation is invalid, expired, or already used.")
-    if db.query(models.PatientPortalLink).filter_by(patient_id=invitation.patient_id).first():
-        raise HTTPException(status_code=409, detail="This patient record is already linked to a portal account.")
-    try:
-        password_hash = hash_password(patient_in.password)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    user = models.User(
-        name=patient_in.name,
-        email=patient_in.email,
-        password_hash=password_hash,
-        role="patient",
-        department="Patient Portal",
-    )
+        raise HTTPException(422, "New accounts must use the doctor or nurse role.")
+    if db.query(models.User.id).filter_by(email=user_in.email).first():
+        raise HTTPException(409, "An account with that email already exists.")
+    if not cloud.enabled and db.query(models.User.id).filter_by(role=user_in.role, is_active=True).first():
+        raise HTTPException(409, f"An active {user_in.role} account already exists.")
+    department = "ICU Nursing Care" if user_in.role == "nurse" else "MICU / Critical Care"
+    user, confirmed = provision_account(user_in, user_in.role, department)
     db.add(user)
     try:
-        db.flush()
-        invitation.used_at = now
-        db.add(models.PatientPortalLink(
-            patient_id=invitation.patient_id,
-            user_id=user.id,
-            invitation_id=invitation.id,
-        ))
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="The invitation was already claimed or an account with that email already exists.",
-        ) from exc
-    db.refresh(user)
-    return schemas.UserResponse(
-        id=user.id,
-        name=user.name,
-        email=user.email,
-        role=user.role,
-        department=user.department,
-        token=create_access_token(user),
-    )
+        raise HTTPException(409, "This account already exists.") from exc
+    return account_response(user, confirmed)
+
+
+def match_email(db, email, *, patient_id=None, verified_user_id=None):
+    email = email.strip().lower()
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:email, 0))"), {"email": email})
+    entry = db.get(models.PortalEmail, email)
+    if entry is None:
+        entry = models.PortalEmail(email=email)
+        db.add(entry)
+    if patient_id:
+        if entry.patient_id and entry.patient_id != patient_id:
+            raise HTTPException(409, "This email is already assigned to a different record.")
+        if db.query(models.PatientPortalLink).filter_by(patient_id=patient_id).first():
+            raise HTTPException(409, "This record already has a portal account.")
+        account = db.query(models.User).filter_by(email=email).first()
+        if account and (account.role != "patient" or db.query(models.PatientPortalLink).filter_by(user_id=account.id).first()):
+            raise HTTPException(409, "Use a separate email for this patient.")
+        entry.patient_id = patient_id
+    if verified_user_id:
+        if entry.verified_user_id and entry.verified_user_id != verified_user_id:
+            raise HTTPException(409, "Email verification conflicts with an existing account.")
+        entry.verified_user_id = verified_user_id
+    if entry.patient_id and entry.verified_user_id:
+        db.add(models.PatientPortalLink(patient_id=entry.patient_id, user_id=entry.verified_user_id))
+
+
+@app.post("/api/auth/patient-register", response_model=schemas.UserResponse)
+def register_patient(patient_in: schemas.PatientRegister, db: Session = Depends(get_db)):
+    if db.query(models.User.id).filter_by(email=patient_in.email).first():
+        raise HTTPException(409, "This email already has an account. Sign in instead.")
+    patient_in.name = patient_in.name.strip() or patient_in.email.split("@")[0]
+    user, confirmed = provision_account(patient_in, "patient", "Patient Portal")
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "This email already has an account.") from exc
+    return account_response(user, confirmed)
+
+
+@app.get("/api/patient/link-status")
+def link_status(user=Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "patient":
+        raise HTTPException(403, "Patient sign-in required.")
+    linked = db.query(models.PatientPortalLink.id).filter_by(user_id=user.id).first()
+    verified = db.query(models.PortalEmail).filter_by(verified_user_id=user.id).first()
+    return {"linked": bool(linked), "verified": bool(linked or verified)}
+
+
+@app.post("/api/patient/request-verification")
+def request_verification(user=Depends(get_current_user), db: Session = Depends(get_db)):
+    import base64
+    if user.role != "patient" or user.password_hash != "supabase":
+        raise HTTPException(403, "Sign in with your Supabase patient account.")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    response = cloud.request("POST", "/auth/v1/otp",
+        params={"redirect_to": os.getenv("PATIENT_PORTAL_URL", "http://localhost:3000/")},
+        json={"email": user.email, "create_user": False,
+              "code_challenge": challenge, "code_challenge_method": "s256"})
+    if response.status_code == 429:
+        raise HTTPException(429, "Please wait before requesting another email.")
+    if not response.is_success:
+        raise HTTPException(503, "Email delivery failed. Ask your care team to check the email settings.")
+    return {"verifier": verifier}
+
+
+@app.post("/api/patient/verify-email")
+def verify_patient_email(proof: schemas.EmailProof, user=Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "patient" or user.password_hash != "supabase":
+        raise HTTPException(403, "Sign in with your patient account.")
+    if link_status(user, db)["verified"]:
+        return {"verified": True}
+    response = cloud.request("POST", "/auth/v1/token?grant_type=pkce", json={
+        "auth_code": proof.code, "code_verifier": proof.verifier,
+    })
+    identity = response.json().get("user") or {} if response.is_success else {}
+    if identity.get("id") != user.id or identity.get("email", "").lower() != user.email or not identity.get("email_confirmed_at"):
+        raise HTTPException(403, "Open a fresh email link in the browser where you requested it.")
+    match_email(db, user.email, verified_user_id=user.id)
+    db.commit()
+    return {"verified": True}
+
+
+@app.put("/api/patients/{patient_id}/portal-email")
+def assign_portal_email(patient_id: str, data: schemas.PortalAddress, user=Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_clinician(user)
+    _require_patient_access(db, patient_id, user)
+    patient = db.query(models.Patient).filter_by(id=patient_id).with_for_update().first()
+    if not patient:
+        raise HTTPException(404, "Patient unavailable.")
+    previous = db.query(models.PortalEmail).filter_by(patient_id=patient_id).with_for_update().first()
+    if previous and previous.email != data.email.lower():
+        if previous.verified_user_id:
+            raise HTTPException(409, "This record already has a portal account.")
+        db.delete(previous)
+        db.flush()
+    match_email(db, data.email, patient_id=patient_id)
+    record_activity(db, user, "Assigned patient portal email")
+    db.commit()
+    return {"saved": True}
+
 
 @app.get("/api/auth/me", response_model=schemas.UserResponse, dependencies=[Depends(get_current_user)])
 def get_authenticated_user(user: models.User = Depends(get_current_user)):
@@ -322,6 +377,20 @@ def get_linked_patient(
         raise HTTPException(status_code=404, detail="The linked patient record is unavailable.")
     return _patient_response(db, patient)
 
+def latest_predictions(db, patient_ids):
+    ranked = db.query(
+        models.Prediction.id.label("id"),
+        func.row_number().over(
+            partition_by=models.Prediction.patient_id,
+            order_by=(models.Prediction.created_at.desc(), models.Prediction.id.desc()),
+        ).label("position"),
+    ).filter(models.Prediction.patient_id.in_(patient_ids)).subquery()
+    latest = db.query(models.Prediction).join(
+        ranked, ranked.c.id == models.Prediction.id
+    ).filter(ranked.c.position == 1)
+    return {row.patient_id: row for row in latest}
+
+
 # 2. Dashboard Summary Endpoint
 @app.get("/api/dashboard/summary", response_model=schemas.DashboardSummary, dependencies=[Depends(get_current_user)])
 @app.get("/api/dashboard", response_model=schemas.DashboardSummary, dependencies=[Depends(get_current_user)])
@@ -333,22 +402,21 @@ def get_dashboard_summary(
     if current_user.role == "patient":
         raise HTTPException(status_code=403, detail="Use the patient portal for your linked record.")
     # Calculate Risk Counts
-    patients = db.query(models.Patient).all()
+    query = db.query(models.Patient)
     if current_user.role != "admin":
-        patients = [
-            patient for patient in patients
-            if _has_patient_access(db, patient.id, current_user)
-        ]
-    patient_ids = [patient.id for patient in patients]
+        query = query.join(models.PatientCareTeam).filter(models.PatientCareTeam.user_id == current_user.id)
+    patients = query.all()
+    by_id = {row.id: row for row in patients}
+    patient_ids = list(by_id)
     total_patients = len(patients)
     high_count = 0
     mod_count = 0
     low_count = 0
     unscored_count = 0
 
+    predictions = latest_predictions(db, [p.id for p in patients])
     for p in patients:
-        latest_pred = db.query(models.Prediction).filter(models.Prediction.patient_id == p.id)\
-            .order_by(models.Prediction.created_at.desc()).first()
+        latest_pred = predictions.get(p.id)
         if latest_pred:
             if latest_pred.risk_tier == "High":
                 high_count += 1
@@ -369,7 +437,7 @@ def get_dashboard_summary(
     
     recent_alerts = []
     for a in alerts_query[:5]:
-        p = db.query(models.Patient).filter(models.Patient.id == a.patient_id).first()
+        p = by_id.get(a.patient_id)
         if p:
             recent_alerts.append(schemas.AlertResponse(
                 id=a.id,
@@ -453,9 +521,9 @@ def get_patients(
     patients = query.order_by(models.Patient.created_at.desc()).all()
     results = []
 
+    predictions = latest_predictions(db, [p.id for p in patients])
     for p in patients:
-        latest_pred = db.query(models.Prediction).filter(models.Prediction.patient_id == p.id)\
-            .order_by(models.Prediction.created_at.desc()).first()
+        latest_pred = predictions.get(p.id)
         
         score = latest_pred.risk_score if latest_pred else None
         tier = latest_pred.risk_tier if latest_pred else None
@@ -524,6 +592,8 @@ def create_patient(
                 assigned_by_user_id=current_user.id,
             ))
     try:
+        if patient_in.portal_email:
+            match_email(db, patient_in.portal_email, patient_id=patient.id)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -615,37 +685,6 @@ def remove_patient_care_team_member(
     db.delete(assignment)
     db.commit()
     return {"patient_id": patient_id, "user_id": user_id, "status": "removed"}
-
-
-@app.post("/api/patients/{patient_id}/invitations", dependencies=[Depends(get_current_user)])
-def create_patient_invitation(
-    patient_id: str,
-    current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    if current_user.role == "patient":
-        raise HTTPException(status_code=403, detail="Patients cannot issue portal invitations.")
-    _require_clinician(current_user)
-    _require_patient_access(db, patient_id, current_user)
-    if db.query(models.PatientPortalLink.id).filter_by(patient_id=patient_id).first():
-        raise HTTPException(status_code=409, detail="This patient record already has a linked portal account.")
-
-    now = datetime.datetime.utcnow()
-    db.query(models.PatientInvitation).filter(
-        models.PatientInvitation.patient_id == patient_id,
-        models.PatientInvitation.used_at.is_(None),
-        models.PatientInvitation.expires_at > now,
-    ).update({"used_at": now}, synchronize_session=False)
-    token = secrets.token_urlsafe(32)
-    invitation = models.PatientInvitation(
-        patient_id=patient_id,
-        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
-        created_by_user_id=current_user.id,
-        expires_at=now + datetime.timedelta(hours=48),
-    )
-    db.add(invitation)
-    db.commit()
-    return {"token": token, "expires_at": invitation.expires_at}
 
 
 @app.get("/api/patients/{id}", response_model=schemas.PatientResponse, dependencies=[Depends(get_current_user)])
@@ -1196,10 +1235,14 @@ async def upload_medical_report(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     report_id = str(uuid.uuid4())
-    report_directory = REPORT_STORAGE_DIR
-    report_directory.mkdir(parents=True, exist_ok=True)
-    storage_path = report_directory / f"{report_id}.{extension}"
-    storage_path.write_bytes(content)
+    object_name = f"{report_id}.{extension}"
+    if cloud.enabled:
+        cloud.upload(object_name, content, content_type)
+        storage_path = "supabase://" + object_name
+    else:
+        REPORT_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+        storage_path = REPORT_STORAGE_DIR / object_name
+        storage_path.write_bytes(content)
     report = models.MedicalReport(
         id=report_id,
         patient_id=patient.id,
@@ -1223,11 +1266,21 @@ async def upload_medical_report(
         extraction_warnings=extraction["warnings"],
     )
     db.add(report)
+    linked = db.query(models.PatientPortalLink).filter_by(patient_id=patient_id).first()
+    if linked:
+        db.add(models.Notification(user_id=linked.user_id, message="A new report is available in Reports."))
+    record_activity(db, current_user, "Uploaded a clinical report")
     try:
         db.commit()
     except SQLAlchemyError:
         db.rollback()
-        storage_path.unlink(missing_ok=True)
+        if cloud.enabled:
+            try:
+                cloud.object_request("DELETE", object_name)
+            except HTTPException:
+                logger.error("Failed to remove uncommitted report %s", report_id)
+        else:
+            storage_path.unlink(missing_ok=True)
         raise
     db.refresh(report)
     return _report_response(report)
@@ -1259,6 +1312,14 @@ def download_medical_report(
     if not report:
         raise HTTPException(status_code=404, detail="Report not found.")
     _require_report_access(db, report, current_user)
+    if report.storage_path.startswith("supabase://"):
+        content = cloud.object_request("GET", report.storage_path.removeprefix("supabase://"))
+        if hashlib.sha256(content).hexdigest() != report.sha256:
+            raise HTTPException(502, "Stored report failed integrity verification.")
+        return Response(content, media_type=report.content_type, headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(report.original_filename, safe=""),
+            "Cache-Control": "private, no-store",
+        })
     path = Path(report.storage_path)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="The stored report file is unavailable.")
@@ -1561,22 +1622,12 @@ def get_all_alerts(
 ):
     if current_user.role == "patient":
         raise HTTPException(status_code=403, detail="Clinical alert history is restricted to staff.")
-    patient_query = db.query(models.Patient.id)
+    query = db.query(models.Alert, models.Patient).join(models.Patient)
     if current_user.role != "admin":
-        patient_query = patient_query.join(
-            models.PatientCareTeam,
-            models.PatientCareTeam.patient_id == models.Patient.id,
-        ).filter(models.PatientCareTeam.user_id == current_user.id)
-    patient_ids = [row[0] for row in patient_query.all()]
-    alerts = (
-        db.query(models.Alert)
-        .filter(models.Alert.patient_id.in_(patient_ids))
-        .order_by(models.Alert.created_at.desc())
-        .all()
-    )
+        query = query.join(models.PatientCareTeam, models.PatientCareTeam.patient_id == models.Patient.id).filter(
+            models.PatientCareTeam.user_id == current_user.id)
     results = []
-    for a in alerts:
-        p = db.query(models.Patient).filter(models.Patient.id == a.patient_id).first()
+    for a, p in query.order_by(models.Alert.created_at.desc()):
         if p:
             results.append(schemas.AlertResponse(
                 id=a.id,
@@ -1644,19 +1695,9 @@ def create_doctor(doc_in: schemas.UserCreate, db: Session = Depends(get_db)):
     existing = db.query(models.User).filter(models.User.email == doc_in.email).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered.")
-    if db.query(models.User.id).filter(
-        models.User.role == "doctor",
-        models.User.is_active.is_(True),
-    ).first():
-        raise HTTPException(status_code=409, detail="An active doctor account already exists.")
-    
-    doc = models.User(
-        name=doc_in.name,
-        email=doc_in.email,
-        password_hash=hash_password(doc_in.password),
-        role="doctor",
-        department=doc_in.department or "ICU / Critical Care"
-    )
+    if not cloud.enabled and db.query(models.User.id).filter_by(role="doctor", is_active=True).first():
+        raise HTTPException(409, "An active doctor account already exists.")
+    doc, _ = provision_account(doc_in, "doctor", "ICU / Critical Care")
     db.add(doc)
     try:
         db.commit()
@@ -1678,7 +1719,9 @@ def delete_doctor(id: str, db: Session = Depends(get_db)):
     doc = db.query(models.User).filter(models.User.id == id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Doctor not found.")
-    db.delete(doc)
+    if doc.role != "doctor":
+        raise HTTPException(404, "Doctor account unavailable.")
+    doc.is_active = False
     db.commit()
     return {"status": "success", "message": "Doctor account removed."}
 
@@ -1720,6 +1763,210 @@ def train_physionet_dataset(
     except DatasetValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+@app.get("/api/patient/overview")
+def portal_overview(user=Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "patient":
+        raise HTTPException(403, "Patient sign-in required.")
+    patient_id = db.query(models.PatientPortalLink.patient_id).filter_by(user_id=user.id).scalar()
+    if not patient_id:
+        raise HTTPException(404, "No linked patient record.")
+    team = db.query(models.User).join(
+        models.PatientCareTeam, models.PatientCareTeam.user_id == models.User.id
+    ).filter(models.PatientCareTeam.patient_id == patient_id, models.User.is_active.is_(True)).all()
+    readings = db.query(models.VitalsEntry).filter_by(patient_id=patient_id).order_by(
+        models.VitalsEntry.timestamp.desc()).limit(100).all()
+    profile = db.get(models.UserProfile, user.id)
+    notices = db.query(models.Notification).filter_by(user_id=user.id, read_at=None).order_by(
+        models.Notification.created_at.desc()).limit(30)
+    return {
+        "display_name": profile.display_name if profile else user.name,
+        "notifications": [dict(id=n.id, message=n.message, time=n.created_at) for n in notices],
+        "team": [{"name": member.name, "role": member.role, "department": member.department} for member in team],
+        "readings": [{key: getattr(row, key) for key in ("id", "timestamp", "hr", "spo2", "temp", "sbp", "dbp", "resp_rate")} for row in readings],
+    }
+
+
+def require_staff_role(role):
+    def check(user=Depends(get_current_user)):
+        if user.role != role:
+            raise HTTPException(403, "This action requires a different staff role.")
+        return user
+    return check
+
+
+doctor_only = require_staff_role("doctor")
+nurse_only = require_staff_role("nurse")
+
+
+def note_view(row, name):
+    return dict(id=row.id, patient_id=row.patient_id, doctor_name=name, note=row.note,
+                timestamp=row.timestamp, updated_at=row.updated_at)
+
+
+@app.get("/api/patients/{patient_id}/notes")
+def list_notes(patient_id: str, user=Depends(doctor_only), db: Session = Depends(get_db)):
+    _require_patient_access(db, patient_id, user)
+    rows = db.query(models.DoctorNote, models.User.name).join(models.User).filter(
+        models.DoctorNote.patient_id == patient_id).order_by(models.DoctorNote.timestamp.desc())
+    return [note_view(row, name) for row, name in rows]
+
+
+@app.post("/api/patients/{patient_id}/notes")
+def create_note(patient_id: str, data: schemas.NoteInput, user=Depends(doctor_only), db: Session = Depends(get_db)):
+    _require_patient_access(db, patient_id, user)
+    row = models.DoctorNote(patient_id=patient_id, author_id=user.id, note=data.note.strip())
+    db.add(row)
+    record_activity(db, user, "Created a clinical note")
+    db.commit()
+    return note_view(row, user.name)
+
+
+@app.put("/api/patients/{patient_id}/notes/{note_id}")
+def edit_note(patient_id: str, note_id: str, data: schemas.NoteInput, user=Depends(doctor_only), db: Session = Depends(get_db)):
+    _require_patient_access(db, patient_id, user)
+    row = db.query(models.DoctorNote).filter_by(patient_id=patient_id, author_id=user.id, id=note_id).first()
+    if not row:
+        raise HTTPException(404, "Only the author can edit a note.")
+    row.note = data.note.strip()
+    row.updated_at = datetime.datetime.utcnow()
+    record_activity(db, user, "Updated a clinical note")
+    db.commit()
+    return note_view(row, user.name)
+
+
+@app.get("/api/tasks")
+def list_tasks(user=Depends(nurse_only), db: Session = Depends(get_db)):
+    rows = db.query(models.NurseTask, models.Patient, models.User.name).select_from(models.NurseTask).join(
+        models.Patient, models.Patient.id == models.NurseTask.patient_id
+    ).join(models.PatientCareTeam, models.PatientCareTeam.patient_id == models.Patient.id).outerjoin(
+        models.User, models.User.id == models.NurseTask.completed_by
+    ).filter(models.PatientCareTeam.user_id == user.id).order_by(models.NurseTask.created_at.desc())
+    return [dict(id=row.id, patient_id=row.patient_id, patient_name=patient.name, room=patient.bed_number,
+                 task=row.task, due_time=row.due_time, priority=row.priority, created_at=row.created_at,
+                 status="completed" if row.completed_at else "pending", completed_by=name,
+                 completed_at=row.completed_at) for row, patient, name in rows]
+
+
+@app.post("/api/tasks")
+def add_task(data: schemas.TaskInput, user=Depends(nurse_only), db: Session = Depends(get_db)):
+    _require_patient_access(db, data.patient_id, user)
+    row = models.NurseTask(author_id=user.id, **data.model_dump())
+    db.add(row)
+    record_activity(db, user, "Created a nursing task")
+    db.commit()
+    return {"id": row.id}
+
+
+@app.post("/api/tasks/{task_id}/complete")
+def finish_task(task_id: str, user=Depends(nurse_only), db: Session = Depends(get_db)):
+    row = db.query(models.NurseTask).filter_by(id=task_id).with_for_update().first()
+    if not row:
+        raise HTTPException(404, "Task unavailable.")
+    _require_patient_access(db, row.patient_id, user)
+    if not row.completed_at:
+        row.completed_at = datetime.datetime.utcnow()
+        row.completed_by = user.id
+        record_activity(db, user, "Completed a nursing task")
+        db.commit()
+    return list_tasks(user, db)
+
+
+@app.post("/api/assistant")
+async def assistant(data: dict, user=Depends(get_current_user)):
+    import httpx
+    _require_clinician(user)
+    key = cloud.settings.get("GEMINI_API_KEY") or cloud.settings.get("VITE_GEMINI_API_KEY")
+    prompt = data.get("prompt")
+    if not key:
+        raise HTTPException(503, "Assistant unavailable.")
+    if not isinstance(prompt, str) or not 0 < len(prompt) <= 16000:
+        raise HTTPException(422, "Invalid question.")
+    async with httpx.AsyncClient(timeout=25) as client:
+        for model in ("gemini-flash-lite-latest", "gemini-flash-latest"):
+            try:
+                result = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": key},
+                    json={"contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1000}},
+                )
+                if result.is_success:
+                    return result.json()
+            except httpx.HTTPError:
+                break
+    raise HTTPException(503, "Assistant unavailable.")
+
+
+def record_activity(db, user, action):
+    db.add(models.ActivityLog(actor=user.name, action=action))
+
+
+@app.get("/api/admin/overview", dependencies=[Depends(require_admin)])
+def admin_overview(db: Session = Depends(get_db)):
+    users = db.query(models.User).order_by(models.User.name).all()
+    events = db.query(models.ActivityLog).order_by(models.ActivityLog.created_at.desc()).limit(30)
+    return {
+        "users": [dict(id=u.id, name=u.name, email=u.email, role=u.role, active=u.is_active) for u in users],
+        "events": [dict(id=e.id, actor=e.actor, action=e.action, time=e.created_at) for e in events],
+        "reports": db.query(models.MedicalReport).count(),
+        "predictions": db.query(models.Prediction).count(),
+        "model": predictor_instance.is_ready,
+        "database": engine.dialect.name,
+        "storage": "Supabase" if cloud.enabled else "Local",
+    }
+
+
+@app.put("/api/admin/accounts/{account_id}")
+def change_account_state(account_id: str, data: schemas.AccountState,
+                         user=Depends(require_admin), db: Session = Depends(get_db)):
+    account = db.query(models.User).filter_by(id=account_id).with_for_update().first()
+    if not account or account.role == "admin":
+        raise HTTPException(404, "Account unavailable.")
+    if account.is_active != data.active:
+        account.is_active = data.active
+        action = "Enabled" if data.active else "Disabled"
+        record_activity(db, user, f"{action} {account.role} account {account.name}")
+        db.commit()
+    return {"active": data.active}
+
+
+@app.put("/api/patient/profile")
+def save_profile(data: schemas.ProfileInput, user=Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "patient":
+        raise HTTPException(403, "Patient sign-in required.")
+    db.merge(models.UserProfile(user_id=user.id, display_name=data.display_name.strip()))
+    db.commit()
+    return {"display_name": data.display_name.strip()}
+
+
+@app.post("/api/patient/notifications/read")
+def mark_read(user=Depends(get_current_user), db: Session = Depends(get_db)):
+    if user.role != "patient":
+        raise HTTPException(403, "Patient sign-in required.")
+    db.query(models.Notification).filter_by(user_id=user.id, read_at=None).update(
+        {"read_at": datetime.datetime.utcnow()})
+    db.commit()
+    return {"success": True}
+
+
+@app.get("/api/patients/{patient_id}/handovers")
+def list_handovers(patient_id: str, user=Depends(get_current_user), db: Session = Depends(get_db)):
+    _require_clinician(user)
+    _require_patient_access(db, patient_id, user)
+    rows = db.query(models.ShiftHandover, models.User.name).join(models.User).filter(
+        models.ShiftHandover.patient_id == patient_id).order_by(models.ShiftHandover.created_at.desc()).limit(20)
+    return [dict(id=row.id, author=name, note=row.note, time=row.created_at) for row, name in rows]
+
+
+@app.post("/api/patients/{patient_id}/handovers")
+def save_handover(patient_id: str, data: schemas.NoteInput, user=Depends(nurse_only), db: Session = Depends(get_db)):
+    _require_patient_access(db, patient_id, user)
+    db.add(models.ShiftHandover(author_id=user.id, patient_id=patient_id, note=data.note.strip()))
+    record_activity(db, user, "Recorded shift handover")
+    db.commit()
+    return list_handovers(patient_id, user, db)
+
+
 # 9. Unified Frontend Static File Server (Single Port Integration on Port 8000)
 dist_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dist"))
 
@@ -1732,7 +1979,7 @@ if os.path.exists(dist_dir):
     async def serve_frontend(full_path: str):
         if full_path.startswith("api"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
-        file_path = os.path.join(dist_dir, full_path)
-        if full_path and os.path.exists(file_path) and os.path.isfile(file_path):
+        file_path = (Path(dist_dir) / full_path).resolve()
+        if file_path.is_relative_to(Path(dist_dir).resolve()) and file_path.is_file():
             return FileResponse(file_path)
         return FileResponse(os.path.join(dist_dir, "index.html"))

@@ -6,7 +6,7 @@
  */
 import { Patient, VitalsInput } from '../types';
 
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY || '';
+import { apiFetch } from './api';
 
 const SYSTEM_CLINICAL_PROMPT = `
 You are an educational clinical-information assistant embedded in SepsisCDSS. Do not claim this application has validated clinical models, verified dataset access, or clinically validated report extraction. Do not diagnose sepsis, assign a definitive sepsis stage, or prescribe individualized medication. Encourage clinician assessment and independent verification.
@@ -39,44 +39,20 @@ export async function generateGeminiResponse(
 
   const fullPrompt = `${SYSTEM_CLINICAL_PROMPT}\n${contextPrompt}\nUser Question: ${userPrompt}`;
 
-  // Try calling Google Gemini REST API endpoints across candidate models
-  if (GEMINI_API_KEY) {
-    const candidateModels = [
-      'gemini-flash-lite-latest',
-      'gemini-flash-latest',
-      'gemini-3.8-flash',
-      'gemini-2.5-flash',
-      'gemini-1.5-flash',
-      'gemini-pro'
-    ];
-
-    for (const model of candidateModels) {
-      try {
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: fullPrompt }] }],
-              generationConfig: { temperature: 0.3, maxOutputTokens: 1000 }
-            })
-          }
-        );
-
-        if (response.ok) {
-          const data = await response.json();
-          const candidate = data.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (candidate && candidate.trim()) {
-            return candidate;
-          }
-        }
-      } catch (err) {
-        // Continue to next model or fallback engine
-      }
+  try {
+    const response = await apiFetch('/api/assistant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: fullPrompt }),
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const answer = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (answer?.trim()) return answer;
     }
+  } catch {
+    // Use the existing local reference material if the service is offline.
   }
-
   // Clinical Knowledge Intelligence Engine
   return generateClinicalKnowledgeResponse(userPrompt, patientContext);
 }

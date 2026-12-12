@@ -5,6 +5,8 @@ from predict_service import predictor_instance
 from shap_explainer import shap_service_instance
 
 def seed_database():
+    if engine.dialect.name != "sqlite":
+        raise RuntimeError("Demo seeding is restricted to local SQLite.")
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
 

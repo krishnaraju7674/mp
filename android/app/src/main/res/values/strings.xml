@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SepsisCDSS</string>
+    <string name="title_activity_main">SepsisCDSS</string>
+    <string name="package_name">org.sepsiscdss.portal</string>
+    <string name="custom_url_scheme">org.sepsiscdss.portal</string>
+</resources>

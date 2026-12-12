@@ -1,3 +1,4 @@
+import { Handovers } from './CareUpdates';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   User, Patient, VitalsInput, AlertItem, RiskTier, ConditionTrend,
@@ -5,7 +6,7 @@ import {
 } from '../types';
 import {
   fetchPatients, fetchAlerts, fetchPatientHistory, createPatient,
-  getLocalDoctorNotes, addDoctorNote, updateDoctorNote,
+  fetchDoctorNotes, addDoctorNote, updateDoctorNote,
   acknowledgeAlert, computeDeterioration
 } from '../services/api';
 import {
@@ -168,10 +169,14 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
   // Load notes whenever selected patient changes
   useEffect(() => {
     if (selectedPatientId) {
-      const notes = getLocalDoctorNotes(selectedPatientId);
-      setPatientNotes(notes);
+      let active = true;
+      setPatientNotes([]);
+      fetchDoctorNotes(selectedPatientId).then(notes => {
+        if (active) setPatientNotes(notes);
+      }).catch(error => { if (active) setPatientLoadError(error.message); });
       setIsAddingNote(false);
       setEditingNoteId(null);
+      return () => { active = false; };
     }
   }, [selectedPatientId]);
 
@@ -331,19 +336,19 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
   };
 
   // Handle adding a new doctor note
-  const handleSaveNote = () => {
+  const handleSaveNote = async () => {
     if (!newNoteText.trim() || !selectedPatientId) return;
-    const doctorName = currentUser.name || 'Clinician';
-    const created = addDoctorNote(selectedPatientId, newNoteText.trim(), doctorName);
+    const created = await addDoctorNote(selectedPatientId, newNoteText.trim()).catch(error => window.alert(error.message));
+    if (!created) return;
     setPatientNotes([created, ...patientNotes]);
     setNewNoteText('');
     setIsAddingNote(false);
   };
 
   // Handle editing note
-  const handleUpdateNote = (noteId: string) => {
+  const handleUpdateNote = async (noteId: string) => {
     if (!editingNoteText.trim() || !selectedPatientId) return;
-    const updated = updateDoctorNote(selectedPatientId, noteId, editingNoteText.trim());
+    const updated = await updateDoctorNote(selectedPatientId, noteId, editingNoteText.trim()).catch(error => window.alert(error.message));
     if (updated) {
       setPatientNotes(patientNotes.map(n => n.id === noteId ? updated : n));
       setEditingNoteId(null);
@@ -377,225 +382,16 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
   }, [latestEntry]);
 
   return (
-    <div className="min-h-screen bg-[#070A12] text-slate-100 flex flex-col font-sans selection:bg-cyan-500/30">
+    <div className="min-h-screen text-slate-100 flex flex-col font-sans selection:bg-cyan-500/30">
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* 1. HEADER AND TOP NAVIGATION BAR                               */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <header className="sticky top-0 z-50 bg-[#0A0E17]/95 backdrop-blur-xl border-b border-clinical-border/40 shadow-xl">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            
-            {/* Brand and System Name */}
-            <div className="flex items-center space-x-3">
-              <div className="p-2 rounded-xl bg-cyan-500/15 border border-cyan-400/30 text-[#00E5FF] shadow-inner">
-                <Stethoscope className="w-5 h-5 animate-pulse" />
-              </div>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="font-header font-bold text-base text-white tracking-wide">
-                    Early Sepsis Risk Prediction & CDSS
-                  </span>
-                  <span className="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-500/30 font-semibold">
-                    Physician Suite
-                  </span>
-                </div>
-                <div className="text-xs font-mono text-cyan-400/90 font-medium">
-                  Doctor Dashboard
-                </div>
-              </div>
-            </div>
-
-            {/* Main Navigation: Dashboard | Patients | Alerts */}
-            <nav className="hidden md:flex items-center space-x-1 bg-[#101622] p-1 rounded-xl border border-clinical-border/50">
-              <button
-                onClick={() => setActiveTab('dashboard')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'dashboard'
-                    ? 'bg-gradient-to-r from-cyan-600 to-cyan-500 text-white shadow-md shadow-cyan-900/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
-                }`}
-              >
-                <Activity className="w-4 h-4" />
-                <span>Dashboard</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('patients')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  activeTab === 'patients' || activeTab === 'patient-detail'
-                    ? 'bg-gradient-to-r from-cyan-600 to-cyan-500 text-white shadow-md shadow-cyan-900/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
-                }`}
-              >
-                <Users className="w-4 h-4" />
-                <span>My Patients</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('alerts')}
-                className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all relative cursor-pointer ${
-                  activeTab === 'alerts'
-                    ? 'bg-gradient-to-r from-cyan-600 to-cyan-500 text-white shadow-md shadow-cyan-900/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
-                <span>Alerts</span>
-                {unreadAlerts.length > 0 && (
-                  <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-red-500 text-white font-bold animate-pulse">
-                    {unreadAlerts.length}
-                  </span>
-                )}
-              </button>
-            </nav>
-
-            {/* Doctor Profile, Notifications & Logout */}
-            <div className="flex items-center space-x-3">
-              {/* Notification Bell Dropdown */}
-              <div className="relative">
-                <button
-                  onClick={() => setShowNotificationDropdown(!showNotificationDropdown)}
-                  className="p-2 rounded-xl bg-slate-900/80 border border-slate-700/60 text-slate-300 hover:text-white hover:border-cyan-500/50 transition-colors relative cursor-pointer"
-                  aria-label="Clinical Notifications"
-                >
-                  <Bell className="w-4 h-4" />
-                  {unreadAlerts.length > 0 && (
-                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-[10px] font-mono font-bold text-white flex items-center justify-center animate-pulse">
-                      {unreadAlerts.length}
-                    </span>
-                  )}
-                </button>
-
-                {/* Notifications Menu */}
-                {showNotificationDropdown && (
-                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-[#0D121D] border border-clinical-border shadow-2xl p-4 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
-                    <div className="flex items-center justify-between pb-3 border-b border-clinical-border/40">
-                      <div className="flex items-center space-x-2">
-                        <AlertTriangle className="w-4 h-4 text-amber-400" />
-                        <span className="text-xs font-bold font-header text-white">Active Clinical Alerts</span>
-                      </div>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/30">
-                        {unreadAlerts.length} Unresolved
-                      </span>
-                    </div>
-
-                    <div className="mt-3 space-y-2 max-h-72 overflow-y-auto pr-1">
-                      {unreadAlerts.length === 0 ? (
-                        <div className="py-6 text-center text-xs text-slate-400">
-                          <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto mb-2" />
-                          All clinical alerts acknowledged.
-                        </div>
-                      ) : (
-                        unreadAlerts.map(alert => (
-                          <div
-                            key={alert.id}
-                            className="p-3 rounded-xl bg-[#141A26] border border-slate-800 hover:border-slate-700 text-xs space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-white">
-                                {alert.patient_name} <span className="text-cyan-400">({alert.room || 'ICU'})</span>
-                              </span>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono ${
-                                alert.risk_level === 'Critical' ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
-                                alert.risk_level === 'High' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
-                                'bg-yellow-500/20 text-yellow-400 border border-yellow-500/30'
-                              }`}>
-                                {alert.risk_level}
-                              </span>
-                            </div>
-                            <p className="text-slate-300 text-[11px] leading-relaxed">
-                              {alert.message}
-                            </p>
-                            <div className="flex items-center justify-between pt-1 text-[10px]">
-                              <button
-                                onClick={() => {
-                                  setShowNotificationDropdown(false);
-                                  handleSelectPatient(alert.patient_id, 'alerts');
-                                }}
-                                className="text-[#00E5FF] hover:underline font-semibold cursor-pointer"
-                              >
-                                View Patient →
-                              </button>
-                              <button
-                                onClick={() => handleAcknowledgeAlert(alert.id)}
-                                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer font-medium"
-                              >
-                                Acknowledge
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Doctor Profile Badge */}
-              <div className="hidden sm:flex items-center space-x-2.5 pl-2 border-l border-clinical-border/40">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-600 to-cyan-400 flex items-center justify-center text-slate-950 font-bold text-xs shadow-inner">
-                  {currentUser.name ? currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2) : 'DR'}
-                </div>
-                <div className="text-left">
-                  <div className="text-xs font-bold text-white leading-tight">
-                    {currentUser.name || 'Clinician'}
-                  </div>
-                  <div className="text-[10px] font-mono text-cyan-400/80">
-                    Attending Intensivist
-                  </div>
-                </div>
-              </div>
-
-              {/* Logout Button */}
-              <button
-                onClick={onLogout}
-                className="p-2 rounded-xl bg-slate-900/80 border border-slate-700/60 text-slate-400 hover:text-red-400 hover:border-red-500/40 transition-colors cursor-pointer"
-                title="Logout from physician session"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Mobile Navigation Tabs */}
-        <div className="md:hidden flex border-t border-clinical-border/40 bg-[#0D121D] px-4 py-2 justify-around text-xs">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-              activeTab === 'dashboard' ? 'bg-cyan-500/20 text-cyan-400' : 'text-slate-400'
-            }`}
-          >
-            Dashboard
-          </button>
-          <button
-            onClick={() => setActiveTab('patients')}
-            className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-              activeTab === 'patients' || activeTab === 'patient-detail' ? 'bg-cyan-500/20 text-cyan-400' : 'text-slate-400'
-            }`}
-          >
-            My Patients
-          </button>
-          <button
-            onClick={() => setActiveTab('alerts')}
-            className={`px-3 py-1.5 rounded-lg font-semibold flex items-center space-x-1 cursor-pointer ${
-              activeTab === 'alerts' ? 'bg-cyan-500/20 text-cyan-400' : 'text-slate-400'
-            }`}
-          >
-            <span>Alerts</span>
-            {unreadAlerts.length > 0 && (
-              <span className="w-4 h-4 rounded-full bg-red-500 text-[9px] text-white flex items-center justify-center font-bold">
-                {unreadAlerts.length}
-              </span>
-            )}
-          </button>
-        </div>
-      </header>
+      {patientLoadError && <p role="alert">{patientLoadError}</p>}
 
       {/* ═══════════════════════════════════════════════════════════════ */}
       {/* MAIN CONTENT AREA                                              */}
       {/* ═══════════════════════════════════════════════════════════════ */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <main className="flex-1 w-full space-y-6">
 
         {/* ───────────────────────────────────────────────────────────── */}
         {/* VIEW: DASHBOARD (Overview + Patients Requiring Attention)      */}
@@ -604,7 +400,7 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
           <div className="space-y-6">
 
             {/* 2. DASHBOARD OVERVIEW SUMMARY CARDS */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <section className="grid grid-cols-2 xl:grid-cols-5 gap-4">
               
               {/* Total Patients */}
               <div className="p-4 rounded-2xl bg-[#0D121D] border border-clinical-border/50 shadow-md relative overflow-hidden group">
@@ -1163,6 +959,7 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
             </header>
             {selectedPatient ? (
               <MedicalReportPanel
+                key={selectedPatient.id}
                 patientId={selectedPatient.id}
                 canManageAccess
                 patient={selectedPatient}
@@ -1855,6 +1652,7 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
                 </div>
               )}
 
+              <Handovers key={selectedPatient.id} patients={[selectedPatient]} canWrite={false}/>
               {/* Previous Doctor Notes List */}
               <div className="space-y-3">
                 {patientNotes.length === 0 ? (
@@ -1870,9 +1668,9 @@ export const DoctorDashboard: React.FC<DoctorDashboardProps> = ({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center space-x-2">
                           <span className="font-bold text-white">{note.doctor_name}</span>
-                          <span className="text-[10px] font-mono text-slate-400">• {note.timestamp}</span>
+                          <span className="text-[10px] font-mono text-slate-400">• {new Date(note.timestamp + 'Z').toLocaleString()}</span>
                           {note.updated_at && (
-                            <span className="text-[10px] font-mono text-cyan-400/80">(Edited {note.updated_at})</span>
+                            <span className="text-[10px] font-mono text-cyan-400/80">(Edited {new Date(note.updated_at + 'Z').toLocaleString()})</span>
                           )}
                         </div>
 

@@ -1,3 +1,4 @@
+import { AccountManagement } from './CareUpdates';
 import React, { useState, useEffect } from 'react';
 import { UserPlus, Trash2, Database, Users, Wifi, WifiOff, Server, HardDrive, Activity, HeartPulse } from 'lucide-react';
 import {
@@ -14,6 +15,7 @@ import {
 import { Patient, PatientCareTeamMember, User } from '../types';
 
 export const AdminModule: React.FC = () => {
+  const [revision, setRevision] = useState(0);
   const [doctors, setDoctors] = useState<User[]>([]);
   const [showAddDoctor, setShowAddDoctor] = useState(false);
   const [newDoc, setNewDoc] = useState({ name: '', email: '', password: '', department: 'ICU / Critical Care' });
@@ -52,7 +54,7 @@ export const AdminModule: React.FC = () => {
       }
     };
     loadData();
-  }, []);
+  }, [revision]);
 
   useEffect(() => {
     if (!selectedPatientId) {
@@ -77,7 +79,7 @@ export const AdminModule: React.FC = () => {
     setError('');
     try {
       await createDoctorAccount(newDoc);
-      setDoctors(await fetchAllUsers());
+      setRevision(n => n + 1);
       setShowAddDoctor(false);
       setNewDoc({ name: '', email: '', password: '', department: 'ICU / Critical Care' });
     } catch (err) {
@@ -89,7 +91,7 @@ export const AdminModule: React.FC = () => {
     setError('');
     try {
       await deleteDoctorAccount(id);
-      setDoctors(await fetchAllUsers());
+      setRevision(n => n + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to remove this account.');
     }
@@ -132,7 +134,7 @@ export const AdminModule: React.FC = () => {
             <HeartPulse className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-xl font-bold font-header text-white">Nursing Station & Clinical Staff Portal</h1>
+            <h1 className="text-xl font-bold font-header text-white">Clinical staff administration</h1>
             <p className="text-xs text-clinical-muted mt-0.5">Administrator-only physician account management and backend status</p>
           </div>
         </div>
@@ -196,7 +198,7 @@ export const AdminModule: React.FC = () => {
 
           <div className="p-3 rounded-xl bg-clinical-surface border border-clinical-border/20">
             <div className="flex items-center gap-2 text-clinical-muted text-[10px] font-mono uppercase mb-1">
-              <Activity className="w-3 h-3" /> Predictions
+              <Activity className="w-3 h-3" /> Predictions today
             </div>
             <div className="text-xs font-bold text-white">{connStatus?.predictionsCount ?? '—'} Records</div>
           </div>
@@ -311,7 +313,7 @@ export const AdminModule: React.FC = () => {
                       <button
                         onClick={() => handleDeleteDoctor(doc.id)}
                         className="p-1.5 rounded bg-clinical-red/10 text-clinical-red hover:bg-clinical-red/20 transition-colors"
-                        title="Remove Doctor Account"
+                        title="Disable doctor access"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -325,6 +327,7 @@ export const AdminModule: React.FC = () => {
 
       </div>
 
+      <AccountManagement key={revision} refresh={() => setRevision(n => n+1)}/>
       {/* Add Doctor Modal */}
       {showAddDoctor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">

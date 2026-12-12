@@ -13,6 +13,7 @@ export type RiskTier = 'Critical' | 'High' | 'Moderate' | 'Low';
 export type ConditionTrend = 'Deteriorating' | 'Stable' | 'Improving' | 'Unknown';
 
 export interface Patient {
+  portal_email?: string;
   id: string;
   patient_code: string;
   name: string;

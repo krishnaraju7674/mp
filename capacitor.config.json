@@ -1,0 +1,7 @@
+{
+  "appId": "org.sepsiscdss.portal",
+  "appName": "SepsisCDSS",
+  "webDir": "dist",
+  "server": { "androidScheme": "http" },
+  "android": { "adjustMarginsForEdgeToEdge": "force" }
+}

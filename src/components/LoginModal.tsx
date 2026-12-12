@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { UserRole, User } from '../types';
 import { loginUser, signUpPatient, signUpUser } from '../services/api';
-import { ThreeBackground } from './ThreeBackground';
+import { Brand } from './Welcome';
 import {
   Activity, Shield, User as UserIcon, Key, ArrowRight, Stethoscope,
   Sparkles, X, UserPlus, LogIn, CheckCircle2, HeartPulse,
@@ -22,15 +22,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   initialRole = 'doctor'
 }) => {
   const [role, setRole] = useState<UserRole>(initialRole);
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'reset'>(() =>
+    new URLSearchParams(window.location.hash.slice(1)).get('type') === 'recovery'
+      ? 'reset' : 'signin'
+  );
   
   // Sign In / Sign Up Form Fields
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState('');
-  const [invitationToken, setInvitationToken] = useState(
-    () => new URLSearchParams(window.location.search).get('patientInvitation') || '',
-  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -52,24 +53,55 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setSuccessMsg('');
 
     try {
-      if (authMode === 'signin') {
-        const user = await loginUser(email, password, role);
-        if (user.role !== role) {
-          throw new Error(
-            `This account is registered as ${user.role}. Select the ${user.role} portal to continue.`,
-          );
-        }
-        onLoginSuccess(user);
-      } else if (role === 'patient') {
-        const user = await signUpPatient(email, password, name, invitationToken);
-        onLoginSuccess(user);
-      } else {
-        const signupRole = role === 'nurse' ? 'nurse' : 'doctor';
-        const user = await signUpUser(email, password, name, signupRole);
-        onLoginSuccess(user);
+      if (authMode === 'reset') {
+        const { supabase } = await import('../services/supabaseClient');
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) throw error;
+        await supabase.auth.signOut({ scope: 'local' });
+        setPassword('');
+        setAuthMode('signin');
+        setSuccessMsg('Password updated. Sign in with your new password.');
+        return;
       }
+      const user = authMode === 'signin'
+        ? await loginUser(email, password)
+        : role === 'patient'
+          ? await signUpPatient(email, password)
+          : await signUpUser(email, password, name, role === 'nurse' ? 'nurse' : 'doctor');
+      if (user.role !== role && !(role === 'doctor' && user.role === 'admin')) {
+        throw new Error('Choose the portal associated with your account.');
+      }
+      if (!user.token) {
+        setAuthMode('signin');
+        setPassword('');
+        setSuccessMsg('Check your email to confirm your account, then sign in.');
+        return;
+      }
+      onLoginSuccess(user);
     } catch (err: any) {
       setError(err.message || 'Authentication operation failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const requestPasswordReset = async () => {
+    setError('');
+    setSuccessMsg('');
+    if (!email.trim()) {
+      setError('Enter your email address first.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const { supabase } = await import('../services/supabaseClient');
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: window.location.origin,
+      });
+      if (error) throw error;
+      setSuccessMsg('If you have a Supabase account, check your email for a reset link.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to request a reset link.');
     } finally {
       setLoading(false);
     }
@@ -80,36 +112,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const isPatient = role === 'patient';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md px-4 overflow-y-auto py-6 animate-fade-in">
-      <style>{`
-        @keyframes loginEntrance {
-          from { opacity: 0; transform: scale(0.96) translateY(12px); }
-          to { opacity: 1; transform: scale(1) translateY(0); }
-        }
-        @keyframes pulseRingDoc {
-          0%, 100% { box-shadow: 0 0 25px rgba(0,229,255,0.3), 0 0 50px rgba(0,229,255,0.1); }
-          50% { box-shadow: 0 0 35px rgba(0,229,255,0.5), 0 0 70px rgba(0,229,255,0.2); }
-        }
-        @keyframes pulseRingNurse {
-          0%, 100% { box-shadow: 0 0 25px rgba(168,85,247,0.3), 0 0 50px rgba(168,85,247,0.1); }
-          50% { box-shadow: 0 0 35px rgba(168,85,247,0.5), 0 0 70px rgba(168,85,247,0.2); }
-        }
-      `}</style>
-
-      {/* 3D Ambient Mesh Background */}
-      <div className="absolute inset-0 pointer-events-none opacity-40">
-        <ThreeBackground />
-      </div>
-
-      {/* Main Container */}
-      <div
-        className={`relative w-full max-w-md p-6 sm:p-8 rounded-3xl bg-[#0B0F19]/95 border transition-all duration-300 shadow-2xl backdrop-blur-xl ${
-          isNurse
-            ? 'border-purple-500/40 shadow-[0_0_50px_rgba(168,85,247,0.15)]'
-            : 'border-cyan-500/40 shadow-[0_0_50px_rgba(0,229,255,0.15)]'
-        }`}
-        style={{ animation: 'loginEntrance 0.35s cubic-bezier(0.16, 1, 0.3, 1)' }}
-      >
+    <div className="auth-page">
+      <div className="auth-box">
+        <Brand/>
         {/* Close Button */}
         {onClose && (
           <button
@@ -122,7 +127,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         )}
 
         {/* ── PORTAL SELECTOR ── */}
-        <div className="mb-6">
+        <div className="mb-6 portal-select">
           <label className="block text-[10px] font-mono uppercase tracking-widest text-slate-400 text-center mb-2.5">
             Select Portal
           </label>
@@ -130,7 +135,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             {/* Doctor Tab */}
             <button
               type="button"
-              onClick={() => handleRoleSelect('doctor')}
+              aria-pressed={role === 'doctor'} onClick={() => handleRoleSelect('doctor')}
               className={`py-3 px-3 rounded-xl transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
                 isDoctor
                   ? 'bg-gradient-to-b from-cyan-500/25 to-cyan-500/10 border border-cyan-400/60 shadow-[0_0_15px_rgba(0,229,255,0.2)]'
@@ -149,7 +154,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             {/* Nurse Tab */}
             <button
               type="button"
-              onClick={() => handleRoleSelect('nurse')}
+              aria-pressed={role === 'nurse'} onClick={() => handleRoleSelect('nurse')}
               className={`py-3 px-3 rounded-xl transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
                 isNurse
                   ? 'bg-gradient-to-b from-purple-500/25 to-purple-500/10 border border-purple-400/60 shadow-[0_0_15px_rgba(168,85,247,0.2)]'
@@ -166,7 +171,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => handleRoleSelect('patient')}
+              aria-pressed={role === 'patient'} onClick={() => handleRoleSelect('patient')}
               className={`py-3 px-2 rounded-xl transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
                 isPatient
                   ? 'bg-gradient-to-b from-teal-500/25 to-teal-500/10 border border-teal-400/60 shadow-[0_0_15px_rgba(45,212,191,0.2)]'
@@ -182,26 +187,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
         </div>
 
-        {/* Header Icon & Title */}
         <div className="text-center mb-5">
-          <div
-            className={`inline-flex items-center justify-center w-12 h-12 rounded-2xl mb-2 transition-all ${
-              isNurse
-                ? 'bg-purple-500/10 border border-purple-400/40'
-                : 'bg-cyan-500/10 border border-cyan-400/40'
-            }`}
-            style={{ animation: isNurse ? 'pulseRingNurse 3s infinite' : 'pulseRingDoc 3s infinite' }}
-          >
-            {isDoctor ? (
-              <Stethoscope className="w-6 h-6 text-[#00E5FF]" />
-            ) : isPatient ? (
-              <UserIcon className="w-6 h-6 text-teal-300" />
-            ) : (
-              <HeartPulse className="w-6 h-6 text-purple-300" />
-            )}
-          </div>
           <h1 className="text-xl font-bold font-header text-white tracking-tight">
-            {authMode === 'signin'
+            {authMode === 'reset' ? 'Choose a new password' : authMode === 'signin'
               ? (isDoctor ? 'Physician CDSS Portal' : isPatient ? 'Patient Portal' : 'Bedside Nursing Station')
               : (isDoctor ? 'Register Physician Account' : isPatient ? 'Register Patient Portal' : 'Register Nursing Account')
             }
@@ -209,17 +197,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <p className="text-xs text-slate-400 mt-0.5">
             {isDoctor
               ? 'Early Sepsis Prediction & Attending Decision Support'
-              : isPatient ? 'Sign in using the invitation from your care team'
+              : isPatient ? 'Use the same email you gave your nurse.'
                 : 'Bedside ICU Triage, 3-Hour Bundle & Vitals Entry'
             }
           </p>
         </div>
 
         {/* Auth Mode Toggle (Sign In vs Sign Up) */}
-        <div className="flex rounded-xl bg-black/50 p-1 border border-white/10 mb-4">
+        <div className="auth-toggle flex rounded-xl bg-black/50 p-1 border border-white/10 mb-4">
           <button
             type="button"
-            onClick={() => { setAuthMode('signin'); setError(''); }}
+            aria-pressed={authMode === 'signin'} onClick={() => { setAuthMode('signin'); setError(''); }}
             className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${
               authMode === 'signin'
                 ? isNurse
@@ -234,7 +222,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
           <button
             type="button"
-            onClick={() => { setAuthMode('signup'); setError(''); }}
+            aria-pressed={authMode === 'signup'} onClick={() => { setAuthMode('signup'); setError(''); }}
             className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 ${
               authMode === 'signup'
                 ? isNurse
@@ -263,7 +251,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
         {/* Main Form */}
         <form onSubmit={handleSubmit} className="space-y-3">
-          {authMode === 'signup' && (
+          {authMode === 'signup' && !isPatient && (
             <div>
               <label className="block text-[11px] font-mono text-slate-300 uppercase mb-1">Full Name</label>
               <div className="relative">
@@ -280,31 +268,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
           )}
 
-          {authMode === 'signup' && isPatient && (
-            <div>
-              <label className="block text-[11px] font-mono text-slate-300 uppercase mb-1">One-Time Patient Invitation</label>
-              <div className="relative">
-                <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
-                <input
-                  type="text"
-                  minLength={4}
-                  maxLength={256}
-                  autoComplete="off"
-                  placeholder="Paste the invitation from your care team"
-                  value={invitationToken}
-                  onChange={(event) => setInvitationToken(event.target.value.trim())}
-                  className="w-full pl-10 pr-4 py-2 bg-black/40 border border-white/15 rounded-xl text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-400 font-mono"
-                />
-              </div>
-            </div>
-          )}
-
           <div>
             <label className="block text-[11px] font-mono text-slate-300 uppercase mb-1">{isPatient ? 'Email Address' : 'Hospital Email'}</label>
             <div className="relative">
               <UserIcon className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
               <input
                 type="email"
+                disabled={authMode === 'reset'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -319,17 +289,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <div className="relative">
               <Key className="absolute left-3.5 top-2.5 w-4 h-4 text-slate-400" />
               <input
-                type="password"
+                type={visible ? 'text' : 'password'}
                 required
-                minLength={authMode === 'signup' ? 6 : undefined}
+                minLength={authMode !== 'signin' ? 6 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
+                placeholder="Password"
                 className="w-full pl-10 pr-4 py-2 bg-black/40 border border-white/15 rounded-xl text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-400 font-mono"
-              />
+              /><button type="button" className="absolute right-3 top-3 text-xs" onClick={() => setVisible(!visible)}>{visible ? 'Hide' : 'Show'}</button>
             </div>
           </div>
 
+          {authMode === 'signin' && import.meta.env.VITE_SUPABASE_URL && (
+            <button type="button" className="text-xs text-cyan-300" disabled={loading} onClick={requestPasswordReset}>
+              Forgot password?
+            </button>
+          )}
           {/* Submit Button */}
           <button
             type="submit"
@@ -343,7 +318,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <span>
               {loading
                 ? 'Authenticating...'
-                : authMode === 'signin'
+                : authMode === 'reset' ? 'Save new password' : authMode === 'signin'
                   ? (isDoctor ? 'Sign In as Attending Physician →' : isPatient ? 'Sign In to Patient Portal →' : 'Sign In to Bedside Nursing Station →')
                   : (isDoctor ? 'Register Physician Account →' : isPatient ? 'Create Patient Portal Account →' : 'Register Nurse Account →')
               }

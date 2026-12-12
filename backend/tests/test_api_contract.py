@@ -881,7 +881,7 @@ def test_report_records_are_private_to_assigned_care_team_and_admin(client):
     assert report_list.status_code == 404
 
 
-def test_patient_invitation_links_one_patient_and_enforces_care_team_access(client):
+def test_patient_email_links_one_patient_and_enforces_care_team_access(client):
     test_client, test_session, admin_headers = client
     patient_id = _create_report_test_patient(test_session)
     other_patient_id = _create_report_test_patient(test_session, "REPORT-002")
@@ -922,17 +922,13 @@ def test_patient_invitation_links_one_patient_and_enforces_care_team_access(clie
         headers=clinician_headers,
     ).status_code == 404
 
-    invitation_response = test_client.post(
-        f"/api/patients/{patient_id}/invitations",
-        headers=clinician_headers,
-    )
-    assert invitation_response.status_code == 200
-    invitation = invitation_response.json()
+    assignment = test_client.put(f"/api/patients/{patient_id}/portal-email", headers=clinician_headers,
+                                 json={"email": "Linked-Patient@example.test"})
+    assert assignment.status_code == 200
     registration = {
         "name": "Linked Patient",
         "email": "linked-patient@example.test",
         "password": "patient-password-long",
-        "invitation_token": invitation["token"],
     }
     patient_registered = test_client.post("/api/auth/patient-register", json=registration)
     assert patient_registered.status_code == 200
@@ -943,7 +939,27 @@ def test_patient_invitation_links_one_patient_and_enforces_care_team_access(clie
     )
     assert patient_login.status_code == 200
     patient_headers = {"Authorization": f"Bearer {patient_login.json()['token']}"}
+    assert test_client.get("/api/patient/me", headers=patient_headers).status_code == 404
+    with test_session() as db:
+        main.match_email(db, registration["email"], verified_user_id=patient_login.json()["id"])
+        db.commit()
     assert test_client.get("/api/patient/me", headers=patient_headers).json()["id"] == patient_id
+    overview = test_client.get("/api/patient/overview", headers=patient_headers)
+    assert overview.status_code == 200
+    assert test_client.put("/api/patient/profile", headers=patient_headers, json={"display_name":"Alex"}).status_code == 200
+    assert test_client.get("/api/patient/overview", headers=patient_headers).json()["display_name"] == "Alex"
+    assert test_client.get("/api/admin/overview", headers=patient_headers).status_code == 403
+    assert [member["name"] for member in overview.json()["team"]] == ["Assigned Clinician"]
+    assert test_client.get("/api/patient/overview", headers=clinician_headers).status_code == 403
+    notes_path = f"/api/patients/{patient_id}/notes"
+    assert test_client.get(notes_path, headers=patient_headers).status_code == 403
+    assert test_client.get(f"/api/patients/{other_patient_id}/notes", headers=clinician_headers).status_code == 404
+    note = test_client.post(notes_path, headers=clinician_headers, json={"note": "Test note"})
+    assert note.status_code == 200
+    edited = test_client.put(notes_path + "/" + note.json()["id"], headers=clinician_headers, json={"note": "Edited"})
+    assert edited.status_code == 200
+    assert test_client.get(notes_path, headers=clinician_headers).json()[0]["note"] == "Edited"
+    assert test_client.get("/api/tasks", headers=patient_headers).status_code == 403
     own_patients = test_client.get("/api/patients", headers=patient_headers)
     assert own_patients.status_code == 200
     assert [patient["id"] for patient in own_patients.json()] == [patient_id]
@@ -1031,31 +1047,9 @@ def test_patient_invitation_links_one_patient_and_enforces_care_team_access(clie
         headers=patient_headers,
     ).status_code == 403
 
-    reused_invitation = test_client.post(
-        "/api/auth/patient-register",
-        json={**registration, "email": "second-patient@example.test"},
-    )
-    assert reused_invitation.status_code == 401
-
-    with test_session() as db:
-        expired_token = "expired-invitation-token-1234567890"
-        db.add(models.PatientInvitation(
-            patient_id=other_patient_id,
-            token_hash=hashlib.sha256(expired_token.encode("utf-8")).hexdigest(),
-            created_by_user_id=admin_id,
-            expires_at=datetime.datetime.utcnow() - datetime.timedelta(minutes=1),
-        ))
-        db.commit()
-    expired_registration = test_client.post(
-        "/api/auth/patient-register",
-        json={
-            "name": "Expired Patient",
-            "email": "expired@example.test",
-            "password": "patient-password-long",
-            "invitation_token": expired_token,
-        },
-    )
-    assert expired_registration.status_code == 401
+    assert test_client.post("/api/auth/patient-register", json=registration).status_code == 409
+    assert test_client.put(f"/api/patients/{patient_id}/portal-email", headers=clinician_headers,
+                           json={"email":"other@example.test"}).status_code == 409
 
     removed = test_client.delete(
         f"/api/patients/{patient_id}/care-team/{clinician.id}",
@@ -1212,3 +1206,97 @@ def test_admin_routes_require_admin_role(client):
         db.commit()
     response = test_client.get("/api/admin/doctors", headers=headers)
     assert response.status_code == 403
+
+
+def test_cloud_signup_checks_identity_and_keeps_existing_staff(client, monkeypatch):
+    test_client, sessions, _ = client
+    monkeypatch.setattr(main.cloud, "enabled", True)
+    accounts = {"one@example.test": "first-id", "two@example.test": "second-id"}
+
+    def authenticate(email, password, *, signup=False):
+        return accounts[email], not signup
+
+    monkeypatch.setattr(main.cloud, "authenticate", authenticate)
+    for email in accounts:
+        registration = test_client.post("/api/auth/register", json={
+            "name": "Staff", "role": "nurse", "email": email, "password": "example-password",
+        })
+        assert registration.status_code == 200
+        assert registration.json()["token"] is None
+    with sessions() as db:
+        assert db.query(models.User).filter_by(role="nurse", is_active=True).count() == 2
+    credentials = {"email": "one@example.test", "password": "example-password"}
+    assert test_client.post("/api/auth/login", json=credentials).json()["token"]
+    accounts["one@example.test"] = "different-id"
+    assert test_client.post("/api/auth/login", json=credentials).status_code == 401
+
+
+def test_cloud_report_access_and_integrity(client, monkeypatch):
+    test_client, sessions, headers = client
+    patient_id = _create_report_test_patient(sessions)
+    objects = {}
+    monkeypatch.setattr(main.cloud, "enabled", True)
+    monkeypatch.setattr(main.cloud, "upload", lambda name, content, mime: objects.update({name: content}))
+    monkeypatch.setattr(main.cloud, "object_request", lambda method, name: objects[name])
+    content = b"Test,Value,Unit\nHeart Rate,80,bpm\n"
+    response = test_client.post(
+        f"/api/patients/{patient_id}/reports", headers=headers,
+        files={"file": ("report.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    url = response.json()["download_url"]
+    assert test_client.get(url).status_code == 401
+    assert test_client.get(url, headers=headers).content == content
+    objects[next(iter(objects))] = b"changed"
+    assert test_client.get(url, headers=headers).status_code == 502
+
+def test_task_assignment_and_completion(client):
+    api, sessions, headers = client
+    patient_id = _create_report_test_patient(sessions)
+    nurse = api.post("/api/auth/register", json={
+        "name": "Nurse", "role": "nurse", "email": "tasks@example.test", "password": "for-testing",
+    }).json()
+    auth = {"Authorization": "Bearer " + nurse["token"]}
+    task = dict(patient_id=patient_id, task="Review notes", due_time="10:00", priority="normal")
+    assert api.post("/api/tasks", json=task, headers=auth).status_code == 404
+    api.post(f"/api/patients/{patient_id}/care-team", json={"user_id": nurse["id"]}, headers=headers)
+    handovers = f"/api/patients/{patient_id}/handovers"
+    assert api.post(handovers, json={"note":"Test handover"}, headers=auth).status_code == 200
+    assert api.get(handovers, headers=auth).json()[0]["note"] == "Test handover"
+    task_id = api.post("/api/tasks", headers=auth, json=task).json()["id"]
+    assert api.get("/api/tasks", headers=auth).json()[0]["status"] == "pending"
+    path = "/api/tasks/" + task_id + "/complete"
+    completed = api.post(path, headers=auth).json()[0]
+    assert completed["completed_by"] == "Nurse"
+    assert api.post(path, headers=auth).json()[0] == completed
+    assert api.get("/api/admin/overview", headers=headers).json()["events"]
+    assert api.put("/api/admin/accounts/" + nurse["id"], json={"active":False}, headers=headers).status_code == 200
+    assert api.get("/api/tasks", headers=auth).status_code == 401
+
+
+def test_signup_before_nurse_record(client, monkeypatch):
+    api, sessions, admin = client
+    account = api.post('/api/auth/patient-register', json={'email':'person@example.test','password':'example-password'})
+    assert account.status_code == 200
+    patient = account.json()
+    headers = {'Authorization':'Bearer ' + patient['token']}
+    assert api.get('/api/patient/link-status', headers=headers).json() == {'linked':False,'verified':False}
+    with sessions() as db:
+        db.get(models.User, patient['id']).password_hash = 'supabase'
+        db.commit()
+    import httpx
+    identity = dict(email=patient['email'], id='other', email_confirmed_at='2026-01-01')
+    monkeypatch.setattr(main.cloud, 'request', lambda *args, **kwargs: httpx.Response(200,json={'user':identity}))
+    proof = {'code':'verification', 'verifier':'a'*48}
+    assert api.post('/api/patient/verify-email', headers=headers, json=proof).status_code == 403
+    identity['id'] = patient['id']
+    assert api.post('/api/patient/verify-email', headers=headers, json=proof).status_code == 200
+    assert api.get('/api/patient/link-status', headers=headers).json() == {'linked':False,'verified':True}
+    nurse = api.post('/api/auth/register', json={'role':'nurse','name':'Nurse','email':'nurse@example.test','password':'example-password'}).json()
+    staff = {'Authorization':'Bearer '+nurse['token']}
+    record = dict(name='Person',patient_code='ID01',age=25,gender='Other',portal_email='Person@example.test')
+    result = api.post('/api/patients',headers=staff,json=record)
+    assert result.status_code == 200
+    assert api.get('/api/patient/me',headers=headers).json()['id'] == result.json()['id']
+    assert api.post('/api/patients',headers=staff,json={**record,'patient_code':'ID02'}).status_code == 409
+    assert len(api.get('/api/patients',headers=staff).json()) == 1

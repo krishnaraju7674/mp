@@ -22,6 +22,7 @@ export const supabase: SupabaseClient = createClient(
   SUPABASE_URL || 'https://placeholder.supabase.co',
   SUPABASE_ANON_KEY || 'placeholder-key',
   {
+    auth: { persistSession: false, autoRefreshToken: false },
     realtime: {
       params: {
         eventsPerSecond: 10

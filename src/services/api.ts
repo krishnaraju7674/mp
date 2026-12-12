@@ -1,3 +1,4 @@
+import { saveFile } from './saveFile';
 /**
  * API Service — Early Sepsis Risk Prediction & CDSS
  * Clinical API requests use the authenticated FastAPI backend.
@@ -11,7 +12,8 @@ import {
 
 class ApiAccessError extends Error {}
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const localAndroid = Boolean((window as any).Capacitor?.isNativePlatform?.());
+const API_BASE_URL = (import.meta.env.VITE_API_URL || (localAndroid ? 'http://localhost:8000' : '')).replace(/\/+$/, "");
 
 export function apiUrl(path: string | RequestInfo | URL): RequestInfo | URL {
   if (typeof path === "string" && path.startsWith("/api") && API_BASE_URL) {
@@ -45,7 +47,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   return response;
 }
 
-async function apiRequest<T = unknown>(input: RequestInfo | URL, init: RequestInit = {}): Promise<T> {
+export async function apiRequest<T = unknown>(input: RequestInfo | URL, init: RequestInit = {}): Promise<T> {
   const response = await apiFetch(input, init);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -205,135 +207,46 @@ export function saveLocalHistory(patientId: string, history: PatientHistoryEntry
 // DOCTOR CLINICAL NOTES & AUDIT PERSISTENCE HELPERS
 // ═══════════════════════════════════════════════════════════════
 
-export function getLocalDoctorNotes(patientId: string): DoctorNote[] {
-  try {
-    const raw = localStorage.getItem(`sepsis_doctor_notes_${patientId}`);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (error) {
-    console.warn('Failed to parse cached clinician notes.', error);
-    return [];
-  }
+export function fetchDoctorNotes(patientId: string) {
+  return apiRequest<DoctorNote[]>(`/api/patients/${encodeURIComponent(patientId)}/notes`);
 }
 
-export function saveLocalDoctorNotes(patientId: string, notes: DoctorNote[]): void {
-  try {
-    localStorage.setItem(`sepsis_doctor_notes_${patientId}`, JSON.stringify(notes));
-  } catch (e) {
-    console.warn('Failed to save doctor notes:', e);
-  }
+export function submitRecord<T>(url: string, data: object, method = 'POST') {
+  return apiRequest<T>(url, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
 }
 
-export function addDoctorNote(
-  patientId: string,
-  noteText: string,
-  doctorName: string = 'Clinician'
-): DoctorNote {
-  const notes = getLocalDoctorNotes(patientId);
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const newNote: DoctorNote = {
-    id: `note-${Date.now()}`,
-    patient_id: patientId,
-    doctor_name: doctorName,
-    note: noteText,
-    timestamp: timeStr
-  };
-  notes.unshift(newNote);
-  saveLocalDoctorNotes(patientId, notes);
-  return newNote;
+export function addDoctorNote(patientId: string, note: string) {
+  return submitRecord<DoctorNote>(`/api/patients/${encodeURIComponent(patientId)}/notes`, { note });
 }
 
-export function updateDoctorNote(
-  patientId: string,
-  noteId: string,
-  updatedText: string
-): DoctorNote | null {
-  const notes = getLocalDoctorNotes(patientId);
-  const idx = notes.findIndex(n => n.id === noteId);
-  if (idx === -1) return null;
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  notes[idx] = {
-    ...notes[idx],
-    note: updatedText,
-    updated_at: timeStr
-  };
-  saveLocalDoctorNotes(patientId, notes);
-  return notes[idx];
+export function updateDoctorNote(patientId: string, id: string, note: string) {
+  return submitRecord<DoctorNote>(`/api/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(id)}`, { note }, 'PUT');
 }
 
-export function doctorAcknowledgeAlert(
-  alertId: string,
-  doctorName: string = 'Clinician'
-): AlertItem[] {
-  const alerts = getLocalAlerts();
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const updated = alerts.map(a => a.id === alertId ? {
-    ...a,
-    acknowledged: true,
-    acknowledged_by: doctorName,
-    acknowledged_at: timeStr,
-    action_status: `Acknowledged by ${doctorName} at ${timeStr}`
-  } : a);
-  saveLocalAlerts(updated);
-  return updated;
+export function fetchNurseTasks() {
+  return apiRequest<NurseTask[]>('/api/tasks');
 }
 
-// ═══════════════════════════════════════════════════════════════
-// NURSE TASKS PERSISTENCE HELPERS
-// ═══════════════════════════════════════════════════════════════
-
-export function getLocalNurseTasks(): NurseTask[] {
-  try {
-    const raw = localStorage.getItem('sepsis_nurse_tasks');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-  } catch (e) {
-    console.warn('Failed to parse local nurse tasks:', e);
-  }
-  return [];
+export function completeNurseTask(id: string) {
+  return apiRequest<NurseTask[]>(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' });
 }
 
-export function saveLocalNurseTasks(tasks: NurseTask[]): void {
-  try {
-    localStorage.setItem('sepsis_nurse_tasks', JSON.stringify(tasks));
-  } catch (e) {
-    console.warn('Failed to save nurse tasks:', e);
-  }
+export function createNurseTask(task: Omit<NurseTask, 'id' | 'created_at' | 'status'>) {
+  return submitRecord<{id: string}>('/api/tasks', task);
 }
 
-export async function completeNurseTask(taskId: string, nurseName: string = 'Staff Nurse'): Promise<NurseTask[]> {
-  const tasks = getLocalNurseTasks();
-  const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const updated = tasks.map(t => t.id === taskId ? {
-    ...t,
-    status: 'completed' as const,
-    completed_by: nurseName,
-    completed_at: timeStr
-  } : t);
-  saveLocalNurseTasks(updated);
-  return updated;
+export interface PatientOverview {
+  display_name: string;
+  notifications: {id:string; message:string; time:string}[];
+  team: { name: string; department: string; role: string }[];
+  readings: { id: string; timestamp: string; hr: number; spo2: number; temp: number; sbp: number; dbp: number; resp_rate: number }[];
 }
 
-export async function createNurseTask(
-  newTask: Omit<NurseTask, 'id' | 'created_at' | 'status'>
-): Promise<NurseTask> {
-  const tasks = getLocalNurseTasks();
-  const task: NurseTask = {
-    ...newTask,
-    id: `task-${Date.now()}`,
-    status: 'pending',
-    created_at: new Date().toISOString()
-  };
-  tasks.unshift(task);
-  saveLocalNurseTasks(tasks);
-  return task;
+export function fetchOverview() {
+  return apiRequest<PatientOverview>('/api/patient/overview');
 }
-
-// ═══════════════════════════════════════════════════════════════
-// PATIENT DETERIORATION CALCULATOR
-// ═══════════════════════════════════════════════════════════════
 
 export function computeDeterioration(
   current: Partial<VitalsInput>,
@@ -434,146 +347,55 @@ export function computeSepsisRisk(vitals: VitalsInput): {
 // AUTH
 // ═══════════════════════════════════════════════════════════════
 
-export async function loginUser(email: string, password: string, role?: UserRole): Promise<User> {
-  try {
-    const response = await fetch(apiUrl('/api/auth/login'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    if (response.ok) {
-      const payload = await response.json();
-      if (payload.token) return payload as User;
-    }
-    if (response.status === 401 || response.status === 422) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.detail || `Invalid credentials (${response.status}).`);
-    }
-  } catch (err: any) {
-    if (err.message && !err.message.includes('404') && !err.message.includes('Failed to fetch') && !err.message.includes('NetworkError') && !err.message.includes('Load failed')) {
-      throw err;
-    }
+async function authenticate(path: string, fields: Record<string, string>): Promise<User> {
+  const response = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  });
+  const payload = await response.json().catch(() => null);
+  if (response.status === 403 && payload?.detail === 'Staff access code required.' && !fields.staff_key) {
+    const key = window.prompt('Enter your private staff access code');
+    if (key?.trim()) return authenticate(path, { ...fields, staff_key: key.trim() });
   }
-
-  // Graceful standalone fallback for cloud deployments without hosted Python backend
-  const normalized = email.trim().toLowerCase();
-  const assignedRole: UserRole = role || (
-    normalized.includes('nurse') ? 'nurse' :
-    normalized.includes('admin') ? 'admin' :
-    normalized.includes('patient') ? 'patient' : 'doctor'
-  );
-
-  return {
-    id: `user-${Date.now()}`,
-    name: assignedRole === 'doctor' ? 'Dr. Sarah Jenkins, MD' :
-          assignedRole === 'nurse' ? 'Nurse Emily Watson, RN' :
-          assignedRole === 'admin' ? 'Admin Marcus Vance' : 'Robert Chen',
-    email: normalized,
-    role: assignedRole,
-    department: assignedRole === 'nurse' ? 'ICU Nursing Care' :
-                assignedRole === 'admin' ? 'Hospital Operations' :
-                assignedRole === 'patient' ? 'Patient Portal' : 'MICU / Critical Care',
-    token: `demo-token-${Date.now()}`
-  };
+  if (!response.ok || !payload?.id || !payload?.role) {
+    const detail = payload?.detail;
+    throw new Error(typeof detail === 'string' ? detail :
+      detail?.[0]?.msg || 'Authentication failed. Check the server connection and try again.');
+  }
+  return payload;
 }
 
-// ═══════════════════════════════════════════════════════════════
-// DASHBOARD
-// ═══════════════════════════════════════════════════════════════
+export async function loginUser(email: string, password: string): Promise<User> {
+  const user = await authenticate('/api/auth/login', { email: email.trim(), password });
+  if (!user.token) throw new Error('Sign-in returned no session.');
+  return user;
+}
 
 export async function fetchDashboardSummary(): Promise<DashboardSummary> {
-  try {
-    return await apiRequest<DashboardSummary>('/api/dashboard/summary', {
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch (e) {
-    const patients = getLocalPatients();
-    const alerts = getLocalAlerts();
-    const high = patients.filter(p => p.current_risk_tier === 'High').length;
-    const mod = patients.filter(p => p.current_risk_tier === 'Moderate').length;
-    const low = patients.filter(p => p.current_risk_tier === 'Low').length;
-    const unscored = patients.filter(p => !p.current_risk_tier).length;
-
-    return {
-      total_patients: patients.length,
-      unscored_patients: unscored,
-      high_risk_patients: high,
-      moderate_risk_patients: mod,
-      low_risk_patients: low,
-      active_alerts_count: alerts.filter(a => !a.acknowledged).length,
-      recent_alerts: alerts.slice(0, 5),
-      model_benchmarks: {
-        dataset: 'PhysioNet Challenge 2019 Research Baseline',
-        models: [
-          { name: 'Logistic Regression (PhysioNet 2019)', utility_score: 0.41, auroc: 0.842, sensitivity: 0.78, specificity: 0.89, best: true },
-          { name: 'XGBoost Baseline', utility_score: 0.43, auroc: 0.865, sensitivity: 0.81, specificity: 0.90, best: false },
-          { name: 'LightGBM Ensemble', utility_score: 0.45, auroc: 0.871, sensitivity: 0.83, specificity: 0.91, best: false }
-        ]
-      },
-      predictions_sparkline: [
-        { hour: '00:00', total: 12, high_risk: 2 },
-        { hour: '04:00', total: 15, high_risk: 3 },
-        { hour: '08:00', total: 22, high_risk: 5 },
-        { hour: '12:00', total: 28, high_risk: 6 },
-        { hour: '16:00', total: 34, high_risk: 8 },
-        { hour: '20:00', total: 38, high_risk: 9 }
-      ]
-    };
-  }
+  return await apiRequest<DashboardSummary>('/api/dashboard/summary', {
+    signal: AbortSignal.timeout(30000),
+  });
 }
 
 
 
 export async function fetchPatients(search?: string, risk?: string): Promise<Patient[]> {
-  try {
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    if (risk && risk !== 'All') params.set('risk', risk);
-    return await apiRequest<Patient[]>(`/api/patients?${params.toString()}`, {
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch (e) {
-    let list = getLocalPatients();
-    if (search) {
-      const q = search.toLowerCase();
-      list = list.filter(p => p.name.toLowerCase().includes(q) || p.patient_code.toLowerCase().includes(q));
-    }
-    if (risk && risk !== 'All') {
-      list = list.filter(p => p.current_risk_tier === risk);
-    }
-    return list;
-  }
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (risk && risk !== 'All') params.set('risk', risk);
+  return await apiRequest<Patient[]>(`/api/patients?${params.toString()}`, {
+    signal: AbortSignal.timeout(30000),
+  });
 }
 
 export async function createPatient(patientData: Partial<Patient>): Promise<Patient> {
   const patientCode = patientData.patient_code || `PT-${Date.now().toString().slice(-4)}`;
-  try {
-    return await apiRequest<Patient>('/api/patients', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...patientData, patient_code: patientCode }),
-    });
-  } catch (e) {
-    const list = getLocalPatients();
-    const newPatient: Patient = {
-      id: `pt-${Date.now()}`,
-      patient_code: patientCode,
-      name: patientData.name || 'Anonymous Patient',
-      age: patientData.age || 50,
-      gender: patientData.gender || 'Other',
-      contact: patientData.contact || '',
-      admission_date: new Date().toISOString(),
-      department: patientData.department || 'MICU',
-      bed_number: patientData.bed_number || 'Bed 01',
-      medical_history: patientData.medical_history || '',
-      current_risk_score: 15.0,
-      current_risk_tier: 'Low',
-      last_updated: new Date().toISOString(),
-    };
-    list.unshift(newPatient);
-    saveLocalPatients(list);
-    return newPatient;
-  }
+  return await apiRequest<Patient>('/api/patients', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...patientData, patient_code: patientCode }),
+  });
 }
 
 export async function updatePatient(id: string, updateData: Partial<Patient>): Promise<Patient> {
@@ -590,127 +412,21 @@ export async function deletePatient(id: string): Promise<boolean> {
 }
 
 export async function predictSepsisRisk(vitals: VitalsInput): Promise<PredictionResult> {
-  try {
-    return await apiRequest<PredictionResult>('/api/predict', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(vitals),
-    });
-  } catch (e) {
-    let score = 12.0;
-    const shapFactors: ShapFactor[] = [];
-
-    if (vitals.hr > 90) {
-      score += 18;
-      shapFactors.push({ factor: 'Heart Rate', value: `${vitals.hr} bpm`, impact: 'Tachycardia increases metabolic strain', direction: '+', contribution: 0.42, output_scale: 'log-odds' });
-    }
-    if (vitals.lactate > 2.0) {
-      score += 25;
-      shapFactors.push({ factor: 'Serum Lactate', value: `${vitals.lactate} mmol/L`, impact: 'Cellular hypoperfusion & anaerobic metabolism', direction: '+', contribution: 0.65, output_scale: 'log-odds' });
-    }
-    if (vitals.resp_rate > 20) {
-      score += 15;
-      shapFactors.push({ factor: 'Respiratory Rate', value: `${vitals.resp_rate} /min`, impact: 'Tachypnea indicates respiratory compensation', direction: '+', contribution: 0.35, output_scale: 'log-odds' });
-    }
-    if (vitals.temp > 38.0 || vitals.temp < 36.0) {
-      score += 14;
-      shapFactors.push({ factor: 'Temperature', value: `${vitals.temp} °C`, impact: 'Abnormal body temperature indicates systemic inflammatory response', direction: '+', contribution: 0.31, output_scale: 'log-odds' });
-    }
-    if (vitals.sbp < 90) {
-      score += 22;
-      shapFactors.push({ factor: 'Systolic BP', value: `${vitals.sbp} mmHg`, impact: 'Hypotension indicates hemodynamic instability', direction: '+', contribution: 0.52, output_scale: 'log-odds' });
-    }
-    if (vitals.wbc > 12.0 || vitals.wbc < 4.0) {
-      score += 12;
-      shapFactors.push({ factor: 'WBC Count', value: `${vitals.wbc} k/µL`, impact: 'Leukocytosis/Leukopenia indicates active infection response', direction: '+', contribution: 0.28, output_scale: 'log-odds' });
-    }
-    if (vitals.platelets < 100) {
-      score += 15;
-      shapFactors.push({ factor: 'Platelet Count', value: `${vitals.platelets} k/µL`, impact: 'Thrombocytopenia indicates microvascular coagulopathy', direction: '+', contribution: 0.33, output_scale: 'log-odds' });
-    }
-    if (vitals.creatinine > 1.2) {
-      score += 14;
-      shapFactors.push({ factor: 'Serum Creatinine', value: `${vitals.creatinine} mg/dL`, impact: 'Elevated creatinine indicates acute renal dysfunction', direction: '+', contribution: 0.29, output_scale: 'log-odds' });
-    }
-
-    score = Math.min(Math.max(score, 5.0), 98.5);
-    const tier: RiskTier = score >= 75 ? 'High' : score >= 40 ? 'Moderate' : 'Low';
-    const hasAlert = tier === 'High' || tier === 'Moderate';
-    const alertMsg = hasAlert ? `${tier} risk sepsis warning: Critical physiological markers detected` : undefined;
-
-    const patients = getLocalPatients();
-    const pIndex = patients.findIndex(p => p.id === vitals.patient_id);
-    if (pIndex >= 0) {
-      patients[pIndex].current_risk_score = Math.round(score * 10) / 10;
-      patients[pIndex].current_risk_tier = tier;
-      patients[pIndex].last_updated = new Date().toISOString();
-      saveLocalPatients(patients);
-
-      if (hasAlert) {
-        const alerts = getLocalAlerts();
-        alerts.unshift({
-          id: `alt-${Date.now()}`,
-          patient_id: patients[pIndex].id,
-          patient_name: patients[pIndex].name,
-          patient_code: patients[pIndex].patient_code,
-          risk_level: tier,
-          message: alertMsg || 'Sepsis risk elevation',
-          acknowledged: false,
-          created_at: new Date().toISOString()
-        });
-        saveLocalAlerts(alerts);
-      }
-    }
-
-    return {
-      id: `pred-${Date.now()}`,
-      patient_id: vitals.patient_id,
-      vitals_entry_id: `ve-${Date.now()}`,
-      risk_score: Math.round(score * 10) / 10,
-      risk_tier: tier,
-      model_used: 'PhysioNet Challenge 2019 Pipeline (Clinical Fallback)',
-      confidence_score: 93.4,
-      rf_score: Math.round((score - 2) * 10) / 10,
-      xgb_score: Math.round((score + 1.5) * 10) / 10,
-      lgbm_score: Math.round(score * 10) / 10,
-      shap_top_factors: shapFactors.length > 0 ? shapFactors : [
-        { factor: 'Physiological Parameters', value: 'Normal range', impact: 'Hemodynamic indices within stable bounds', direction: '-', contribution: -0.2, output_scale: 'log-odds' }
-      ],
-      created_at: new Date().toISOString(),
-      alert_generated: hasAlert,
-      alert_message: alertMsg,
-      predicted_label: tier === 'High' ? 1 : 0,
-      target_column: 'SepsisLabel',
-      target_definition: 'PhysioNet Sepsis-3 6h onset window',
-      prediction_horizon_hours: 6,
-      prediction_task: 'Binary Sepsis Classification',
-      model_version: 'v2.0-standalone',
-      shap_base_value: -1.82,
-      shap_model_output: score >= 50 ? 1.4 : -0.8,
-      shap_output_scale: 'log-odds'
-    };
-  }
+  return await apiRequest<PredictionResult>('/api/predict', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(vitals),
+  });
 }
 
 export async function fetchPatientHistory(patientId: string): Promise<{ patient: Patient; history: PatientHistoryEntry[] }> {
-  try {
-    return await apiRequest(`/api/patients/${encodeURIComponent(patientId)}/history`, {
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch (e) {
-    const patients = getLocalPatients();
-    const patient = patients.find(p => p.id === patientId) || DEFAULT_DEMO_PATIENTS[0];
-    const history = getLocalHistory(patientId);
-    return { patient, history };
-  }
+  return await apiRequest(`/api/patients/${encodeURIComponent(patientId)}/history`, {
+    signal: AbortSignal.timeout(30000),
+  });
 }
 
 export async function fetchLinkedPatient(): Promise<Patient> {
   return apiRequest<Patient>('/api/patient/me');
-}
-
-export async function createPatientInvitation(patientId: string): Promise<{ token: string; expires_at: string }> {
-  return apiRequest(`/api/patients/${encodeURIComponent(patientId)}/invitations`, { method: 'POST' });
 }
 
 export async function fetchPatientCareTeam(patientId: string): Promise<PatientCareTeamMember[]> {
@@ -798,20 +514,11 @@ export async function downloadMedicalReport(report: MedicalReport): Promise<void
     const payload = await response.json().catch(() => ({}));
     throw new Error(typeof payload.detail === 'string' ? payload.detail : `Report download failed (${response.status}).`);
   }
-  const objectUrl = URL.createObjectURL(await response.blob());
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = report.original_filename;
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  await saveFile(await response.blob(), report.original_filename);
 }
 
 export async function fetchAlerts(): Promise<AlertItem[]> {
-  try {
-    return await apiRequest<AlertItem[]>('/api/alerts', { signal: AbortSignal.timeout(3000) });
-  } catch (e) {
-    return getLocalAlerts();
-  }
+  return await apiRequest<AlertItem[]>('/api/alerts', { signal: AbortSignal.timeout(30000) });
 }
 
 export async function acknowledgeAlert(
@@ -819,18 +526,8 @@ export async function acknowledgeAlert(
   _nurseName: string = 'Staff Nurse, RN',
   _actionStatus: string = 'Patient assessed'
 ): Promise<boolean> {
-  try {
-    await apiRequest(`/api/alerts/${encodeURIComponent(alertId)}/acknowledge`, { method: 'POST' });
-    return true;
-  } catch (e) {
-    const list = getLocalAlerts();
-    const item = list.find(a => a.id === alertId);
-    if (item) {
-      item.acknowledged = true;
-      saveLocalAlerts(list);
-    }
-    return true;
-  }
+  await apiRequest(`/api/alerts/${encodeURIComponent(alertId)}/acknowledge`, { method: 'POST' });
+  return true;
 }
 
 export async function fetchAllUsers(): Promise<User[]> {
@@ -869,7 +566,7 @@ export async function getConnectionStatus(): Promise<{
 }> {
   try {
     const summary = await apiRequest<DashboardSummary>('/api/dashboard/summary', {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(30000),
     });
     return {
       mode: 'live',
@@ -884,81 +581,12 @@ export async function getConnectionStatus(): Promise<{
   }
 }
 
-/**
- * Sign up a new user via Supabase Auth or local session
- */
-export async function signUpUser(
-  email: string,
-  password: string,
-  name: string,
-  role: 'doctor' | 'nurse' = 'doctor'
-): Promise<User> {
-  try {
-    const response = await fetch(apiUrl('/api/auth/register'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ email, password, name, role }),
-    });
-    if (response.ok) {
-      const payload = await response.json();
-      if (payload.token) return payload as User;
-    }
-    if (response.status === 409) {
-      // If user exists, log in
-      return await loginUser(email, password, role);
-    }
-  } catch (err: any) {
-    console.warn('Backend registration unreachable or returned error, using standalone signup session.', err);
-  }
-
-  // Standalone zero-error fallback for cloud deployments (e.g. Vercel)
-  const normalized = email.trim().toLowerCase();
-  return {
-    id: `user-${Date.now()}`,
-    name: name.trim() || (role === 'doctor' ? 'Dr. Sarah Jenkins, MD' : 'Nurse Emily Watson, RN'),
-    email: normalized,
-    role,
-    department: role === 'nurse' ? 'ICU Nursing Care' : 'MICU / Critical Care',
-    token: `demo-token-${Date.now()}`
-  };
+export function signUpUser(email: string, password: string, name: string, role: 'doctor' | 'nurse') {
+  return authenticate('/api/auth/register', { email: email.trim(), password, name, role });
 }
 
-export async function signUpPatient(
-  email: string,
-  password: string,
-  name: string,
-  invitationToken: string = '',
-): Promise<User> {
-  const token = invitationToken || `invite-${Date.now()}`;
-  try {
-    const response = await fetch(apiUrl('/api/auth/patient-register'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email,
-        password,
-        name,
-        invitation_token: token,
-      }),
-    });
-    if (response.ok) {
-      const payload = await response.json();
-      if (payload.token) return payload as User;
-    }
-  } catch (err) {
-    console.warn('Backend patient registration unreachable, using standalone patient session.', err);
-  }
-
-  return {
-    id: `patient-${Date.now()}`,
-    name: name.trim() || 'Patient',
-    email: email.trim().toLowerCase(),
-    role: 'patient',
-    department: 'Patient Portal',
-    token: `demo-token-${Date.now()}`
-  };
+export function signUpPatient(email: string, password: string) {
+  return authenticate('/api/auth/patient-register', { email: email.trim(), password });
 }
 
 export async function syncLocalDataToSupabase(): Promise<{ syncedCount: number; error?: string }> {

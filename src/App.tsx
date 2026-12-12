@@ -21,7 +21,7 @@ import { MedicalCalculatorsModule } from './components/MedicalCalculatorsModule'
 import { CommandBar } from './components/CommandBar';
 import { Search } from 'lucide-react';
 import { DesignProHero } from './components/designpro/DesignProHero';
-import { XeroHero } from './components/xero/XeroHero';
+import { Welcome } from './components/Welcome';
 import { NurseDashboard } from './components/NurseDashboard';
 import { DoctorDashboard } from './components/DoctorDashboard';
 import { PatientPortal } from './components/PatientPortal';
@@ -37,7 +37,9 @@ export const App: React.FC = () => {
   const [commandBarOpen, setCommandBarOpen] = useState<boolean>(false);
 
   // Login Modal visibility & targeted role state
-  const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
+  const [showLoginModal, setShowLoginModal] = useState<boolean>(() =>
+    new URLSearchParams(window.location.hash.slice(1)).get('type') === 'recovery'
+  );
   const [initialLoginRole, setInitialLoginRole] = useState<UserRole>('doctor');
 
   // Patient selection
@@ -51,37 +53,23 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const restoreSession = async () => {
-      const hasPatientInvitation = new URLSearchParams(window.location.search).has('patientInvitation');
       const rawSession = localStorage.getItem('sepsis_active_user');
       if (!rawSession) {
-        if (hasPatientInvitation) {
-          setInitialLoginRole('patient');
-          setShowLoginModal(true);
-        }
         return;
       }
       try {
         let activeUser = JSON.parse(rawSession) as User;
         if (!activeUser.token) throw new Error('Saved session has no access token.');
-        try {
-          const response = await apiFetch('/api/auth/me');
-          if (response.ok) {
-            const verifiedUser = await response.json() as User;
-            activeUser = { ...verifiedUser, token: activeUser.token };
-          }
-        } catch {
-          // Backend not reachable on Vercel deployment; preserve session
-        }
+        const response = await apiFetch('/api/auth/me');
+        if (!response.ok) throw new Error('Unable to verify session.');
+        const verifiedUser = await response.json() as User;
+        activeUser = { ...verifiedUser, token: activeUser.token };
         localStorage.setItem('sepsis_active_user', JSON.stringify(activeUser));
         setUser(activeUser);
         setActiveTab(activeUser.role === 'patient' ? 'patient-portal' : 'dashboard');
       } catch (error) {
         console.warn('Saved session could not be verified; signing out.', error);
         localStorage.removeItem('sepsis_active_user');
-        if (hasPatientInvitation) {
-          setInitialLoginRole('patient');
-          setShowLoginModal(true);
-        }
       }
     };
     restoreSession();
@@ -90,13 +78,20 @@ export const App: React.FC = () => {
   // ─── Data Loading ──────────────────────────────────────────
   const reloadSummary = useCallback(async () => {
     if (!user || user.role === 'patient') return;
-    const summary = await fetchDashboardSummary();
-    setAlerts(summary.recent_alerts);
+    try {
+      setAlerts(await fetchAlerts());
+    } catch {
+      setAlerts([]);
+    }
   }, [user]);
 
   useEffect(() => {
     reloadSummary();
+    const timer = window.setInterval(reloadSummary, 30000);
+    return () => window.clearInterval(timer);
   }, [activeTab, reloadSummary]);
+
+  useEffect(() => { window.scrollTo(0, 0); }, [activeTab]);
 
   // ─── Set default selected patient ──────────────────────────
   useEffect(() => {
@@ -108,7 +103,7 @@ export const App: React.FC = () => {
         }
       }
     };
-    loadDefaultPatient();
+    loadDefaultPatient().catch(() => setSelectedPatientId(''));
   }, [selectedPatientId, user]);
 
   // ─── Handlers ──────────────────────────────────────────────
@@ -176,10 +171,12 @@ export const App: React.FC = () => {
     return <PatientPortal user={user} onLogout={handleLogout} />;
   }
 
+  if (!user) return <Welcome open={handleOpenLogin} />;
+
   const isHeroView = activeTab === 'hero' || activeTab === 'hero-designpro';
 
   return (
-    <div className="min-h-screen bg-[#0A0E14] text-[#E6EDF3] flex flex-col font-sans">
+    <div className="workspace">
 
       {/* Vertical Left Sidebar */}
       {user && (
@@ -195,16 +192,15 @@ export const App: React.FC = () => {
       )}
 
       {/* Main Content Area */}
-      <main className={`flex-1 transition-all duration-300 ${user ? 'lg:pl-72' : ''} ${isHeroView ? 'w-full' : 'max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6'}`}>
-        {activeTab === 'hero' && (
-          <div className={user ? '' : '-mx-4 sm:-mx-6 lg:-mx-8 -my-6'}>
-            <XeroHero
-              onAction={() => handleOpenLogin('doctor')}
-              onSignIn={(role) => handleOpenLogin(role || 'doctor')}
-            />
+      <main className="workspace-main">
+        {activeTab === 'dashboard' && <div className="greeting">
+          <div>
+            <p>{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+            <h1>Welcome, {user.name}</h1>
+            <p>{user.department || user.role}</p>
           </div>
-        )}
-
+          <img src="/team.png" alt=""/>
+        </div>}
         {activeTab === 'hero-designpro' && (
           <div className={user ? '' : '-mx-4 sm:-mx-6 lg:-mx-8 -my-6'}>
             <DesignProHero
@@ -341,6 +337,8 @@ export const App: React.FC = () => {
 
       {/* Universal Search Command Bar (Ctrl + K) */}
       <CommandBar
+        role={user.role}
+        onOpen={() => setCommandBarOpen(true)}
         isOpen={commandBarOpen}
         onClose={() => setCommandBarOpen(false)}
         onNavigateTab={(t) => setActiveTab(t)}
