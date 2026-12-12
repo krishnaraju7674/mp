@@ -1223,13 +1223,19 @@ def test_cloud_signup_checks_identity_and_keeps_existing_staff(client, monkeypat
         })
         assert registration.status_code == 200
         assert registration.json()["token"] is None
-        assert registration.json()["approval_required"]
-        assert test_client.put("/api/admin/accounts/" + registration.json()["id"],
-                               headers=client[2], json={"active": True}).status_code == 200
     with sessions() as db:
         assert db.query(models.User).filter_by(role="nurse", is_active=True).count() == 2
     credentials = {"email": "one@example.test", "password": "example-password"}
     assert test_client.post("/api/auth/login", json=credentials).json()["token"]
+    staff = []
+    for email in accounts:
+        token = test_client.post("/api/auth/login", json=dict(credentials, email=email)).json()["token"]
+        staff.append({"Authorization": "Bearer " + token})
+    record = {"patient_code": "TEAM01", "name": "Private record", "age": 42, "gender": "Female"}
+    created = test_client.post("/api/patients", headers=staff[0], json=record)
+    assert created.status_code == 200
+    assert test_client.get("/api/patients", headers=staff[1]).json() == []
+    assert test_client.get("/api/patients/" + created.json()["id"], headers=staff[1]).status_code == 404
     accounts["one@example.test"] = "different-id"
     assert test_client.post("/api/auth/login", json=credentials).status_code == 401
 
@@ -1312,11 +1318,7 @@ def test_staff_login_without_registration_key(client, monkeypatch, role):
     credentials = {"email": f"{role}@example.test", "password": "unique-test-password"}
     signup = api.post("/api/auth/register", json=dict(credentials, name="Test", role=role))
     assert signup.status_code == 200
-    assert signup.json()["approval_required"] and not signup.json()["token"]
-    assert api.post("/api/auth/login", json=credentials).status_code == 401
-    endpoint = "/api/admin/accounts/" + signup.json()["id"]
-    assert api.put(endpoint, json={"active": True}).status_code == 401
-    assert api.put(endpoint, json={"active": True}, headers=client[2]).status_code == 200
+    assert signup.json()["token"]
     response = api.post("/api/auth/login", json=credentials)
     assert response.status_code == 200 and response.json()["token"]
     assert api.post("/api/auth/login", json=dict(credentials, password="wrong")).status_code == 401

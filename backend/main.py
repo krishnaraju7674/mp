@@ -198,18 +198,14 @@ def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(409, f"An active {user_in.role} account already exists.")
     department = "ICU Nursing Care" if user_in.role == "nurse" else "MICU / Critical Care"
     user, confirmed = provision_account(user_in, user_in.role, department)
-    # An email address alone does not establish clinical privileges.
-    pending = bool(cloud.enabled or os.getenv("STAFF_ACCESS_KEY"))
-    user.is_active = not pending
+    user.is_active = True
     db.add(user)
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "This account already exists.") from exc
-    response = account_response(user, confirmed and not pending)
-    response.approval_required = pending
-    return response
+    return account_response(user, confirmed)
 
 
 def match_email(db, email, *, patient_id=None, verified_user_id=None):
@@ -588,7 +584,8 @@ def create_patient(
     db.add(patient)
     db.flush()
     if current_user.role in {"doctor", "nurse"}:
-        active_clinicians = (
+        # Preserve shared local demos, never add public signups to unrelated records.
+        active_clinicians = [current_user] if cloud.enabled or os.getenv("STAFF_ACCESS_KEY") else (
             db.query(models.User)
             .filter(
                 models.User.role.in_(("doctor", "nurse")),

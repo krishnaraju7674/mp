@@ -74,9 +74,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       if (!user.token) {
         setAuthMode('signin');
         setPassword('');
-        setSuccessMsg(user.approval_required
-          ? 'Account created. Confirm your email if requested. An administrator must enable staff access before you sign in.'
-          : 'Check your email to confirm your account, then sign in.');
+        setSuccessMsg('Check your email to confirm your account, then sign in.');
         return;
       }
       onLoginSuccess(user);
@@ -245,7 +243,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
         )}
 
-        {authMode === 'signup' && !isPatient && <p className="mb-3 text-sm text-slate-600">An administrator reviews new staff accounts before they can access patient records.</p>}
         {successMsg && (
           <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
             {successMsg}

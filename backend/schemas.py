@@ -42,7 +42,6 @@ class PatientCareTeamAssignment(BaseModel):
     user_id: str = Field(..., min_length=1)
 
 class UserResponse(BaseModel):
-    approval_required: bool = False
     id: str
     name: str
     email: str
