@@ -13,7 +13,12 @@ import {
 class ApiAccessError extends Error {}
 
 const localAndroid = Boolean((window as any).Capacitor?.isNativePlatform?.());
-const API_BASE_URL = (import.meta.env.VITE_API_URL || (localAndroid ? 'https://cdss-portal-7674.vercel.app' : '')).replace(/\/+$/, "");
+// Production web builds use the same-origin /api proxy. Never send login
+// credentials to a build-time URL from a stale hosting configuration.
+const apiOrigin = localAndroid
+  ? import.meta.env.VITE_API_URL || 'https://cdss-portal-7674.vercel.app'
+  : import.meta.env.DEV ? import.meta.env.VITE_API_URL || '' : '';
+const API_BASE_URL = apiOrigin.replace(/\/+$/, '');
 
 export function apiUrl(path: string | RequestInfo | URL): RequestInfo | URL {
   if (typeof path === "string" && path.startsWith("/api") && API_BASE_URL) {
