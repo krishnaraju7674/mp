@@ -1,3 +1,4 @@
+import { AndroidDownload } from './AppUpdate';
 import { Capacitor } from '@capacitor/core';
 import { ArrowRight, Activity, Stethoscope, HeartPulse, UserRound, FileText, Bell, Brain } from 'lucide-react';
 import { UserRole } from '../types';
@@ -21,7 +22,7 @@ export function Welcome({ open }: { open: (role: UserRole) => void }) {
     <section id="home" className="intro">
       <div>
         <strong className="eyebrow"><Activity size={18}/> Clinical decision support</strong>
-        <h1>Early sepsis <br/><em>risk prediction</em></h1>
+        <h1>Early sepsis <br/> <em>risk prediction</em></h1>
         <p>Review clinical reports, track changes in vital signs and explore the factors behind each risk prediction.</p>
         <div className="actions"><a className="primary" href="#portals">Choose your portal <ArrowRight size={18}/></a>
           <a href="#about">How it works</a></div>
@@ -36,7 +37,8 @@ export function Welcome({ open }: { open: (role: UserRole) => void }) {
         </button>)}
       </div>
     </section>
-    <section id="features" className="three">
+    {Capacitor.getPlatform() === 'web' && <AndroidDownload/>}
+    <section id="features"  className="three">
       <div><Brain/> Risk Prediction</div><div><FileText/> Clinical Analysis</div><div><Bell/> Intelligent Alerts</div>
     </section>
     <section id="about">

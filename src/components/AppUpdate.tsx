@@ -12,8 +12,26 @@ const updates = registerPlugin<{
   version(): Promise<{ code: number }>;
   download(options: { url: string }): Promise<void>;
 }>('AppUpdates');
-const base = import.meta.env.VITE_SUPABASE_URL + '/storage/v1/object/public/cdss-android';
+const base = 'https://mvgvswtwpjavpqboboop.supabase.co/storage/v1/object/public/cdss-android';
 const snoozeKey = 'cdss-update-later';
+
+export function AndroidDownload() {
+  const [release, setRelease] = useState<Release>();
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(base + '/latest.json?t=' + Date.now(), { signal: controller.signal, cache: 'no-store' })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (Number.isSafeInteger(data?.versionCode) && data.versionCode > 0 &&
+            typeof data.versionName === 'string') setRelease(data);
+      }).catch(() => {});
+    return () => controller.abort();
+  }, []);
+  if (!release) return null;
+  return <a className="android-download" href={base + '/SepsisCDSS-' + release.versionCode + '.apk?download=1'}>
+    <Download size={19}/> Download Android app <small>APK · v{release.versionName}</small>
+  </a>;
+}
 
 export function AppUpdate() {
   const [release, setRelease] = useState<Release>();

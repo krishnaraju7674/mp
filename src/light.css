@@ -202,3 +202,38 @@ body button {transition:background-color .18s,color .18s,border-color .18s}
 .paper button.action {border-radius:10px;padding:10px 16px;color:white;background:var(--blue)}
 .workspace button:is(.bg-cyan-600,.bg-emerald-600,.clay-btn-primary) {color:white;background:var(--blue)}
 .workspace button:is(.bg-emerald-600,.bg-cyan-600) * {color:inherit}
+
+
+.welcome .android-download {display:flex;align-items:center;justify-content:center;gap:10px;margin:20px auto 0;width:fit-content;max-width:92%;padding:13px 18px;border-radius:14px;color:#064db7;background:#edf5ff;font-weight:700}
+.android-download small {font-weight:500;color:#36567a}
+.auth-box {position:relative}
+.auth-box button[aria-label="Close sign in"] {display:grid;place-items:center;width:44px;height:44px;top:5px;right:5px;color:#435676}
+@media(max-width:760px) {
+  .welcome .intro {grid-template-columns:58% 42%;align-items:center;min-height:156px}
+  .welcome .intro>div {padding:18px 0 18px 16px}
+  .welcome .intro img {height:100%;position:absolute;right:0;width:47%;object-position:48% center;mask-image:linear-gradient(90deg,transparent,black 32%)}
+  .intro .eyebrow {font-size:11px;gap:4px}
+  .intro .eyebrow svg {width:14px}
+  .welcome .intro h1 {font-size:clamp(24px,7.4vw,42px);margin:10px 0}
+  .intro p,.intro .actions .primary {display:none}
+  .intro .actions {margin:0;font-size:13px;color:var(--blue)}
+  .intro .actions a {padding:8px 0}
+  .welcome h2 {font-size:21px;margin:20px 0 12px}
+  #portals .three {gap:10px}
+  #portals button {display:grid;grid-template-columns:44px 1fr 18px;column-gap:12px;align-items:center;padding:14px;border-radius:16px}
+  #portals .tile {width:44px;height:44px;grid-row:1/3}
+  #portals button>svg {grid-column:3;grid-row:1/3;margin:0}
+  #portals h3 {font-size:17px;margin:0 0 2px}
+  #portals p {font-size:13px;line-height:1.38}
+  .welcome .android-download {font-size:14px;flex-wrap:wrap;margin-top:14px;padding:13px 10px;gap:7px;width:92%}
+  #features {margin-top:20px;grid-template-columns:repeat(3,1fr);padding:15px 8px;gap:6px}
+  #features div {flex-direction:column;font-size:12px;gap:6px;text-align:center;justify-content:start}
+  .auth-box input {font-size:16px;min-height:48px}
+  .auth-page {padding:12px 8px;grid-template-columns:minmax(0,1fr)}
+  .auth-box .auth-toggle button,.auth-box [type=submit],.dock button {min-height:44px}
+  .portal main,.workspace {padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+  .portal main nav {position:fixed;inset:auto 0 0;z-index:50;margin:0;border-radius:0;border-width:1px 0 0;padding:6px 6px calc(6px + env(safe-area-inset-bottom))}
+  .dock,.portal main nav {box-shadow:0 -4px 20px #183d7010}
+  .dock button {min-width:0;flex:1;border-radius:12px;align-content:center}
+  .dock button[aria-current] {background:#edf5ff}
+}
