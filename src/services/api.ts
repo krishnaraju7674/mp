@@ -359,7 +359,7 @@ async function authenticate(path: string, fields: Record<string, string>): Promi
     body: JSON.stringify(fields),
   });
   const payload = await response.json().catch(() => null);
-  if (response.status === 403 && payload?.detail === 'Staff access code required.' && !fields.staff_key) {
+  if (path === '/api/auth/login' && response.status === 403 && payload?.detail === 'Staff access code required.' && !fields.staff_key) {
     const key = window.prompt('Enter your private staff access code');
     if (key?.trim()) return authenticate(path, { ...fields, staff_key: key.trim() });
   }

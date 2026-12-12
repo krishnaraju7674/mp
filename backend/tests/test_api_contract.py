@@ -1223,6 +1223,9 @@ def test_cloud_signup_checks_identity_and_keeps_existing_staff(client, monkeypat
         })
         assert registration.status_code == 200
         assert registration.json()["token"] is None
+        assert registration.json()["approval_required"]
+        assert test_client.put("/api/admin/accounts/" + registration.json()["id"],
+                               headers=client[2], json={"active": True}).status_code == 200
     with sessions() as db:
         assert db.query(models.User).filter_by(role="nurse", is_active=True).count() == 2
     credentials = {"email": "one@example.test", "password": "example-password"}
@@ -1307,11 +1310,13 @@ def test_staff_login_without_registration_key(client, monkeypatch, role):
     api, sessions, _ = client
     monkeypatch.setenv("STAFF_ACCESS_KEY", "private-registration-key")
     credentials = {"email": f"{role}@example.test", "password": "unique-test-password"}
-    assert api.post("/api/auth/register", json=dict(credentials, name="Test", role=role)).status_code == 403
-    with sessions() as db:
-        db.add(models.User(name="Test", role=role, email=credentials["email"],
-                           password_hash=hash_password(credentials["password"])))
-        db.commit()
+    signup = api.post("/api/auth/register", json=dict(credentials, name="Test", role=role))
+    assert signup.status_code == 200
+    assert signup.json()["approval_required"] and not signup.json()["token"]
+    assert api.post("/api/auth/login", json=credentials).status_code == 401
+    endpoint = "/api/admin/accounts/" + signup.json()["id"]
+    assert api.put(endpoint, json={"active": True}).status_code == 401
+    assert api.put(endpoint, json={"active": True}, headers=client[2]).status_code == 200
     response = api.post("/api/auth/login", json=credentials)
     assert response.status_code == 200 and response.json()["token"]
     assert api.post("/api/auth/login", json=dict(credentials, password="wrong")).status_code == 401

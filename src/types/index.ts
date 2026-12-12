@@ -7,6 +7,7 @@ export interface User {
   role: UserRole;
   department?: string;
   token?: string;
+  approval_required?: boolean;
 }
 
 export type RiskTier = 'Critical' | 'High' | 'Moderate' | 'Low';

@@ -14,7 +14,6 @@ class UserLogin(BaseModel):
         return value.strip().lower()
 
 class UserCreate(BaseModel):
-    staff_key: str = ""
     name: str = Field(..., min_length=1, max_length=160)
     email: str = Field(..., min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     password: str = Field(..., min_length=6, max_length=256)
@@ -43,6 +42,7 @@ class PatientCareTeamAssignment(BaseModel):
     user_id: str = Field(..., min_length=1)
 
 class UserResponse(BaseModel):
+    approval_required: bool = False
     id: str
     name: str
     email: str

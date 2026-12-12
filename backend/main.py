@@ -166,7 +166,7 @@ def check_staff_key(value: str):
 
 @app.post("/api/auth/login", response_model=schemas.UserResponse)
 def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
-    user = db.query(models.User).filter_by(email=login_data.email, is_active=True).first()
+    user = db.query(models.User).filter_by(email=login_data.email).first()
     if not user:
         raise HTTPException(401, "Invalid email or password.")
     if user.password_hash == "supabase":
@@ -176,9 +176,11 @@ def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
         valid = verify_password(login_data.password, user.password_hash)
     if not valid:
         raise HTTPException(401, "Invalid email or password.")
+    if not user.is_active:
+        raise HTTPException(401, "Account inactive. Ask an administrator to enable access.")
     if user.role in {"doctor", "nurse"}:
         if os.getenv("STAFF_ACCESS_KEY") and login_data.password.lower() in {"doctor123", "nurse123", "admin123"}:
-            check_staff_key(login_data.staff_key)
+            raise HTTPException(403, "Please reset your public demo password before signing in.")
     elif user.role != "patient":
         check_staff_key(login_data.staff_key)
     return account_response(user)
@@ -186,7 +188,8 @@ def login(login_data: schemas.UserLogin, db: Session = Depends(get_db)):
 
 @app.post("/api/auth/register", response_model=schemas.UserResponse)
 def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
-    check_staff_key(user_in.staff_key)
+    if user_in.password.lower() in {"doctor123", "nurse123", "admin123"} and (cloud.enabled or os.getenv("STAFF_ACCESS_KEY")):
+        raise HTTPException(422, "Choose a unique password instead of a public demo password.")
     if user_in.role not in {"doctor", "nurse"}:
         raise HTTPException(422, "New accounts must use the doctor or nurse role.")
     if db.query(models.User.id).filter_by(email=user_in.email).first():
@@ -195,13 +198,18 @@ def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(409, f"An active {user_in.role} account already exists.")
     department = "ICU Nursing Care" if user_in.role == "nurse" else "MICU / Critical Care"
     user, confirmed = provision_account(user_in, user_in.role, department)
+    # An email address alone does not establish clinical privileges.
+    pending = bool(cloud.enabled or os.getenv("STAFF_ACCESS_KEY"))
+    user.is_active = not pending
     db.add(user)
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(409, "This account already exists.") from exc
-    return account_response(user, confirmed)
+    response = account_response(user, confirmed and not pending)
+    response.approval_required = pending
+    return response
 
 
 def match_email(db, email, *, patient_id=None, verified_user_id=None):
