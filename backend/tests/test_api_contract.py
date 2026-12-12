@@ -1300,3 +1300,22 @@ def test_signup_before_nurse_record(client, monkeypatch):
     assert api.get('/api/patient/me',headers=headers).json()['id'] == result.json()['id']
     assert api.post('/api/patients',headers=staff,json={**record,'patient_code':'ID02'}).status_code == 409
     assert len(api.get('/api/patients',headers=staff).json()) == 1
+
+
+@pytest.mark.parametrize("role", ["doctor", "nurse"])
+def test_staff_login_without_registration_key(client, monkeypatch, role):
+    api, sessions, _ = client
+    monkeypatch.setenv("STAFF_ACCESS_KEY", "private-registration-key")
+    credentials = {"email": f"{role}@example.test", "password": "unique-test-password"}
+    assert api.post("/api/auth/register", json=dict(credentials, name="Test", role=role)).status_code == 403
+    with sessions() as db:
+        db.add(models.User(name="Test", role=role, email=credentials["email"],
+                           password_hash=hash_password(credentials["password"])))
+        db.commit()
+    response = api.post("/api/auth/login", json=credentials)
+    assert response.status_code == 200 and response.json()["token"]
+    assert api.post("/api/auth/login", json=dict(credentials, password="wrong")).status_code == 401
+    with sessions() as db:
+        db.query(models.User).filter_by(role=role).one().password_hash = hash_password(role + "123")
+        db.commit()
+    assert api.post("/api/auth/login", json=dict(credentials, password=role + "123")).status_code == 403
