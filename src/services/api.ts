@@ -13,7 +13,7 @@ import {
 class ApiAccessError extends Error {}
 
 const localAndroid = Boolean((window as any).Capacitor?.isNativePlatform?.());
-const API_BASE_URL = (import.meta.env.VITE_API_URL || (localAndroid ? 'http://localhost:8000' : '')).replace(/\/+$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_URL || (localAndroid ? 'https://cdss-portal-7674.vercel.app' : '')).replace(/\/+$/, "");
 
 export function apiUrl(path: string | RequestInfo | URL): RequestInfo | URL {
   if (typeof path === "string" && path.startsWith("/api") && API_BASE_URL) {

@@ -121,6 +121,6 @@ The tests use small generated fixtures only to exercise parser/training mechanic
 
 The Capacitor app uses the bundled UI and the same FastAPI service as the website. From the project folder, run `npm run build`, then `npx cap sync android`, then `android\gradlew.bat -p android assembleDebug` with Android SDK 36 and JDK 21. Install `android/app/build/outputs/apk/debug/app-debug.apk` on the test phone.
 
-For a local demo, start FastAPI on 127.0.0.1 port 8000. Connect one Android phone with USB debugging enabled, authorize the computer and run `.\Connect-Android.ps1` in PowerShell. Keep USB connected. Repeat after disconnecting. The APK targets http://localhost:8000 via ADB reverse. For independent mobile use, configure VITE_API_URL to the deployed HTTPS FastAPI origin and rebuild. Use the same patient email as the nurse.
+Android defaults to the hosted portal. For a USB demo, set VITE_API_URL to http://localhost:8000 before building. Start FastAPI on port 8000, connect the authorized test phone with USB debugging enabled and run `.\Connect-Android.ps1` in PowerShell. Clear the override before building for distribution.
 
 The app periodically refreshes alerts, tasks, shift handovers and patient updates while open. Existing browser-only notes and tasks remain on their originating device. Newly saved entries use the application's private database. The activity log records staff notes, tasks, handovers, report uploads and account state changes.
