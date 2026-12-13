@@ -33,7 +33,7 @@ if not os.getenv("VERCEL"):
     )
 from shap_explainer import shap_service_instance
 from security import (
-    create_access_token, get_current_user, hash_password,
+    _jwt_secret, create_access_token, get_current_user, hash_password,
     require_admin, verify_password,
 )
 from report_processing import CANONICAL_UNITS, extract_report, _canonicalize
@@ -248,13 +248,30 @@ def register_patient(patient_in: schemas.PatientRegister, db: Session = Depends(
     return account_response(user, confirmed)
 
 
+def portal_id(user):
+    return hmac.new(_jwt_secret().encode(), ("portal-id:" + user.id).encode(), hashlib.sha256).hexdigest()[:12].upper()
+
+
+def connect_record(db, email, patient_id, identifier):
+    if not identifier:
+        match_email(db, email, patient_id=patient_id)
+        return
+    account = db.query(models.User).filter_by(email=email.strip().lower(), role="patient", is_active=True).first()
+    if not account or not secrets.compare_digest(portal_id(account), identifier.upper()):
+        raise HTTPException(422, "Check the patient email and portal ID together.")
+    match_email(db, email, patient_id=patient_id, verified_user_id=account.id)
+
+
 @app.get("/api/patient/link-status")
 def link_status(user=Depends(get_current_user), db: Session = Depends(get_db)):
     if user.role != "patient":
         raise HTTPException(403, "Patient sign-in required.")
     linked = db.query(models.PatientPortalLink.id).filter_by(user_id=user.id).first()
     verified = db.query(models.PortalEmail).filter_by(verified_user_id=user.id).first()
-    return {"linked": bool(linked), "verified": bool(linked or verified)}
+    status = {"linked": bool(linked), "verified": bool(linked or verified)}
+    if not linked and not verified:
+        status["portal_id"] = portal_id(user)
+    return status
 
 
 @app.post("/api/patient/request-verification")
@@ -305,7 +322,7 @@ def assign_portal_email(patient_id: str, data: schemas.PortalAddress, user=Depen
             raise HTTPException(409, "This record already has a portal account.")
         db.delete(previous)
         db.flush()
-    match_email(db, data.email, patient_id=patient_id)
+    connect_record(db, data.email, patient_id, data.portal_id)
     record_activity(db, user, "Assigned patient portal email")
     db.commit()
     return {"saved": True}
@@ -601,7 +618,9 @@ def create_patient(
             ))
     try:
         if patient_in.portal_email:
-            match_email(db, patient_in.portal_email, patient_id=patient.id)
+            connect_record(db, patient_in.portal_email, patient.id, patient_in.portal_id)
+        elif patient_in.portal_id:
+            raise HTTPException(422, "Enter the patient email with the portal ID.")
         db.commit()
     except IntegrityError as exc:
         db.rollback()

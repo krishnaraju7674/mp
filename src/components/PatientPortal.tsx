@@ -28,52 +28,18 @@ export function PatientPortal({user, onLogout}: {user: User; onLogout: () => voi
   const [metric, setMetric] = useState(0);
   const [error, setError] = useState('');
   const [reload, refresh] = useState(0);
-  const [pending, setPending] = useState<'email' | 'record'>();
-  const [busy, setBusy] = useState(false);
-  const verifierKey = 'portal-verifier-' + user.id;
-  const [sent, setSent] = useState(() => !!localStorage.getItem(verifierKey));
-  const [link, setLink] = useState('');
-  async function sendVerification() {
-    setBusy(true);
-    try {
-      const result = await submitRecord<{verifier:string}>('/api/patient/request-verification', {});
-      localStorage.setItem(verifierKey, result.verifier);
-      setSent(true);
-      setError('');
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  }
-  async function verify(code: string) {
-    setBusy(true);
-    try {
-      const verifier = localStorage.getItem(verifierKey);
-      if (!verifier || !code) throw new Error('Use the email link on the device that requested it.');
-      await submitRecord('/api/patient/verify-email', {code, verifier});
-      localStorage.removeItem(verifierKey);
-      setError('');
-      refresh(n => n+1);
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  }
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    const code = url.searchParams.get('code');
-    if (code && localStorage.getItem(verifierKey)) {
-      url.searchParams.delete('code');
-      window.history.replaceState(null, '', url);
-      void verify(code);
-    }
-  }, [verifierKey]);
+  const [pending, setPending] = useState<{portal_id?:string}>();
   useEffect(() => {
     let active = true;
     let timer: number;
     async function load() {
       try {
-        const status = await apiRequest<{linked:boolean; verified:boolean}>('/api/patient/link-status');
+        const status = await apiRequest<{linked:boolean; portal_id?:string}>('/api/patient/link-status');
         if (!active) return;
         if (!status.linked) {
           setData(undefined);
-          setPending(status.verified ? 'record' : 'email');
+          setPending(status);
+          setError('');
           return;
         }
         setPending(undefined);
@@ -103,32 +69,20 @@ export function PatientPortal({user, onLogout}: {user: User; onLogout: () => voi
     <header><Brand/><button onClick={onLogout}><LogOut size={17}/> Sign out</button></header>
     <main>
       <div className="patient-head"><div><p>Patient Portal</p><h1>{data?.display_name || patient?.name || user.name}</h1>
-        <p>{patient?.patient_code} · {user.email}</p></div>
+        <p>{patient && patient.patient_code + ' · '}{user.email}</p></div>
         <button aria-label="Refresh records" onClick={() => refresh(n => n+1)}><RefreshCw size={18}/></button>
       </div>
       {data && <nav>{sections.map(([name, Icon]) => <button key={name} aria-pressed={section === name}
         onClick={() => {select(name); window.scrollTo(0,0);}}><Icon size={18}/>{name}</button>)}</nav>}
       {error && <p role="alert">{error} {data && 'Showing previously loaded records.'}</p>}
       {pending && <section className="paper">
-        {pending === 'email' ? <>
-          <h2>Verify your email</h2>
-          <p>Confirm ownership of {user.email} before viewing medical records.</p>
-          <button className="action" disabled={busy} onClick={sendVerification}>{sent ? 'Resend verification email' : 'Send verification email'}</button>
-          {sent && <>
-            <p>Open the email on this device in the same browser. On Android, copy the link address after opening it and paste it below.</p>
-            <form className="profile-form" onSubmit={e => {
-              e.preventDefault();
-              void verify(new URLSearchParams(link.split('?')[1] || '').get('code') || '');
-            }}>
-              <label>Verification link<input type="url" required value={link} onChange={e => setLink(e.target.value)}/></label>
-              <button className="action" disabled={busy}>Verify email</button>
-            </form>
-          </>}
-        </> : <>
-          <h2>Waiting for your record</h2>
-          <p>Your email is verified. When your nurse saves the same email on your record, it will appear here automatically.</p>
-          <button onClick={() => refresh(n => n+1)}>Check again</button>
+        <h2>Your health records</h2>
+        <p>No records are linked yet. Your measurements and reports will appear here once your care team connects your account.</p>
+        {pending.portal_id && <>
+          <p>Show your nurse this portal ID and the email above during your visit.</p>
+          <strong className="block py-4 text-xl tracking-widest text-blue-700">{pending.portal_id.match(/.{4}/g)?.join(' ')}</strong>
         </>}
+        <button className="action" onClick={() => refresh(n => n+1)}>Refresh records</button>
       </section>}
       {!pending && !data && !error && <p>Loading your health record…</p>}
       {data && patient && <>

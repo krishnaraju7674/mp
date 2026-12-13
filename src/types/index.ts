@@ -14,6 +14,7 @@ export type ConditionTrend = 'Deteriorating' | 'Stable' | 'Improving' | 'Unknown
 
 export interface Patient {
   portal_email?: string;
+  portal_id?: string;
   id: string;
   patient_code: string;
   name: string;

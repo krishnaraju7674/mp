@@ -79,6 +79,7 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
   const [selectedActionStatus, setSelectedActionStatus] = useState<string>('Physician notified');
 
   // New Patient Form State
+  const [portalId, setPortalId] = useState('');
   const [portalEmail, setPortalEmail] = useState('');
   const [newPatientForm, setNewPatientForm] = useState({
     patient_code: `P${Date.now().toString().slice(-6)}`,
@@ -483,13 +484,14 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
         patient_code: newPatientForm.patient_code.toUpperCase(),
         name: newPatientForm.name,
         portal_email: portalEmail.trim() || undefined,
+        portal_id: portalId.replace(/\s/g,'') || undefined,
         age: ageNum,
         gender: newPatientForm.gender,
         bed_number: newPatientForm.bed_number,
         department: 'MICU Bedside',
         admission_date: new Date().toISOString()
       });
-      setPortalEmail('');
+      setPortalId(''); setPortalEmail('');
       const calculatedMap = parseFloat(newPatientForm.map) || (sbpNum + 2 * dbpNum) / 3;
 
       const vitalsInput: VitalsInput = {
@@ -1164,7 +1166,9 @@ export const NurseDashboard: React.FC<NurseDashboardProps> = ({
                 <label className="md:col-span-2 text-xs font-semibold">Patient portal email (optional)
                   <input type="email" className="mt-1 w-full rounded-xl border px-3 py-2"
                     placeholder="Patient’s own email" value={portalEmail} onChange={e => setPortalEmail(e.target.value)}/>
-                  <span className="block mt-1 font-normal">The record links automatically when the patient verifies this email.</span>
+                </label>
+                <label className="md:col-span-2 text-xs font-semibold">Portal ID from patient’s screen (optional)
+                  <input className="mt-1 w-full rounded-xl border px-3 py-2" value={portalId} onChange={e => setPortalId(e.target.value)} placeholder="Enter with email to connect now"/>
                 </label>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">Age *</label>

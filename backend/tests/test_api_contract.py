@@ -1289,7 +1289,7 @@ def test_signup_before_nurse_record(client, monkeypatch):
     assert account.status_code == 200
     patient = account.json()
     headers = {'Authorization':'Bearer ' + patient['token']}
-    assert api.get('/api/patient/link-status', headers=headers).json() == {'linked':False,'verified':False}
+    assert len(api.get('/api/patient/link-status', headers=headers).json()['portal_id']) == 12
     with sessions() as db:
         db.get(models.User, patient['id']).password_hash = 'supabase'
         db.commit()
@@ -1326,3 +1326,21 @@ def test_staff_login_without_registration_key(client, monkeypatch, role):
         db.query(models.User).filter_by(role=role).one().password_hash = hash_password(role + "123")
         db.commit()
     assert api.post("/api/auth/login", json=dict(credentials, password=role + "123")).status_code == 403
+
+
+def test_portal_link_without_email_round_trip(client):
+    api, _, _ = client
+    email = "person@example.test"
+    patient = api.post("/api/auth/patient-register", json=dict(email=email, password="example-password")).json()
+    headers = {"Authorization": "Bearer " + patient["token"]}
+    identifier = api.get("/api/patient/link-status", headers=headers).json()["portal_id"]
+    nurse = api.post("/api/auth/register", json=dict(role="nurse", name="Nurse", email="staff@example.test", password="example-password")).json()
+    staff = {"Authorization": "Bearer " + nurse["token"]}
+    record = dict(name="Person", patient_code="ID03", age=25, gender="Other", portal_email=email)
+    result = api.post("/api/patients", headers=staff, json=record)
+    assert result.status_code == 200
+    path = "/api/patients/" + result.json()["id"] + "/portal-email"
+    assert api.put(path, headers=staff, json=dict(email=email, portal_id="ABCD"*3)).status_code == 422
+    assert not api.get("/api/patient/link-status", headers=headers).json()["linked"]
+    assert api.put(path, headers=staff, json=dict(email=email, portal_id=identifier.lower())).status_code == 200
+    assert api.get("/api/patient/me", headers=headers).json()["id"] == result.json()["id"]

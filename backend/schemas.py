@@ -30,6 +30,7 @@ class PatientRegister(UserLogin):
 
 
 class PortalAddress(BaseModel):
+    portal_id: Optional[str] = Field(default=None, pattern=r"^[a-fA-F0-9]{12}$")
     email: str = Field(max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -51,6 +52,7 @@ class UserResponse(BaseModel):
 
 # Patient Schemas
 class PatientCreate(BaseModel):
+    portal_id: Optional[str] = Field(default=None, pattern=r"^[a-fA-F0-9]{12}$")
     portal_email: Optional[str] = Field(default=None, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     patient_code: str
     name: str

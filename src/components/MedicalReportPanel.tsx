@@ -207,6 +207,7 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [downloadingId, setDownloadingId] = useState('');
   const [savingSymptoms, setSavingSymptoms] = useState(false);
+  const [portalId, setPortalId] = useState('');
   const [portalEmail, setPortalEmail] = useState('');
   const [portalStatus, setPortalStatus] = useState('');
   const [downloadingAnalysis, setDownloadingAnalysis] = useState(false);
@@ -1229,18 +1230,19 @@ export const MedicalReportPanel: React.FC<MedicalReportPanelProps> = ({
         </header>
 
         {canManageAccess && !readOnly && <details>
-          <summary className="cursor-pointer text-blue-700">Link patient by email</summary>
+          <summary className="cursor-pointer text-blue-700">Connect patient portal</summary>
           <form className="profile-form" onSubmit={async event => {
             event.preventDefault();
             try {
-              await submitRecord('/api/patients/' + patientId + '/portal-email', {email:portalEmail.trim()}, 'PUT');
-              setPortalStatus('Email saved. Access starts when the patient verifies this email.');
-              setPortalEmail('');
+              await submitRecord('/api/patients/' + patientId + '/portal-email', {email:portalEmail.trim(), portal_id:portalId.replace(/\s/g,'') || undefined}, 'PUT');
+              setPortalStatus(portalId.trim() ? 'Portal connected.' : 'Email saved. Add the patient’s portal ID to connect an unlinked account.');
+              setPortalId(''); setPortalEmail('');
             } catch (e) { setPortalStatus((e as Error).message); }
           }}>
             <label>Patient portal email<input type="email" required value={portalEmail}
               onChange={event => setPortalEmail(event.target.value)}/></label>
-            <button className="action">Save email</button>
+            <label>Portal ID from patient’s screen<input value={portalId} placeholder="Optional" onChange={e => setPortalId(e.target.value)}/></label>
+            <button className="action">Save portal details</button>
             <p role="status">{portalStatus}</p>
           </form>
         </details>}
